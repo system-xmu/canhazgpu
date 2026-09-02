@@ -41,6 +41,7 @@ install: build
 	@echo "Installing $(BINARY_NAME) to /usr/local/bin"
 	@sudo cp -v $(BUILD_DIR)/$(BINARY_NAME) /usr/local/bin/$(BINARY_NAME)
 	@sudo cp -v ./autocomplete_canhazgpu.sh /etc/bash_completion.d/autocomplete_canhazgpu.sh
+	@sudo cp -v ./autocomplete_canhazgpu.zsh /usr/local/share/zsh/site-functions/_canhazgpu
 
 .PHONY: clean
 clean:

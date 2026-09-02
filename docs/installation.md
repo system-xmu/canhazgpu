@@ -135,7 +135,9 @@ make install
 make docs-deps
 ```
 
-## Bash Completion
+## Shell Completion
+
+### Bash Completion
 
 The bash completion script provides tab completion for canhazgpu commands and options. It also supports the short alias `chg` if you've created the symlink.
 
@@ -195,6 +197,34 @@ If the automatic installation doesn't work, you can source the completion script
 echo "source /path/to/autocomplete_canhazgpu.sh" >> ~/.bashrc
 source ~/.bashrc
 ```
+
+### Zsh Completion
+
+The native zsh completion covers `canhazgpu`, its `chg` alias, and commands
+passed through `canhazgpu run --`. It uses zsh's normal completion system, so
+the command after `--` continues to receive its own completion behavior.
+
+`make install` copies the completion file to
+`/usr/local/share/zsh/site-functions/_canhazgpu`. Ensure that this directory
+is in `fpath` before `compinit` runs, then start a new zsh session:
+
+```zsh
+autoload -Uz compinit
+compinit
+```
+
+For a per-user installation without modifying the system directories:
+
+```zsh
+mkdir -p ~/.local/share/zsh/site-functions
+cp autocomplete_canhazgpu.zsh ~/.local/share/zsh/site-functions/_canhazgpu
+
+# Add this before compinit in ~/.zshrc when the directory is not already in fpath.
+fpath=(~/.local/share/zsh/site-functions $fpath)
+```
+
+Open a new zsh session after copying the file, or rerun `compinit` in the
+current shell.
 
 ## Verification
 
