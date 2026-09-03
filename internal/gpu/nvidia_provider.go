@@ -1,8 +1,8 @@
 package gpu
 
 import (
-	"bufio"
 	"context"
+	"encoding/xml"
 	"fmt"
 	"os/exec"
 	"strconv"
@@ -31,44 +31,17 @@ func (n *NVIDIAProvider) IsAvailable() bool {
 	return err == nil
 }
 
-// DetectGPUUsage queries NVIDIA GPU usage via nvidia-smi.
-// Runs GPU info and process queries in parallel to minimize nvidia-smi overhead.
+// DetectGPUUsage queries NVIDIA GPU usage with one detailed nvidia-smi query.
 func (n *NVIDIAProvider) DetectGPUUsage(ctx context.Context) (map[int]*types.GPUUsage, error) {
-	gpuInfo, err := n.queryGPUInfo(ctx)
+	cmd := exec.CommandContext(ctx, "nvidia-smi", "-q", "-x")
+	output, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("failed to query NVIDIA GPU info: %v", err)
+		return nil, fmt.Errorf("nvidia-smi detailed query failed: %w", err)
 	}
 
-	uuidMap := make(map[string]int, len(gpuInfo))
-	for _, info := range gpuInfo {
-		uuidMap[info.uuid] = info.index
-	}
-
-	processes, err := n.queryGPUProcesses(ctx, uuidMap)
+	usage, err := parseNVIDIASMIQueryXML(output)
 	if err != nil {
-		return nil, fmt.Errorf("failed to query NVIDIA GPU processes: %v", err)
-	}
-
-	usage := make(map[int]*types.GPUUsage)
-	for _, info := range gpuInfo {
-		gpuUsage := &types.GPUUsage{
-			GPUID:              info.index,
-			MemoryMB:           info.memoryMB,
-			UtilizationPercent: info.utilizationPercent,
-			Processes:          []types.GPUProcessInfo{},
-			Users:              make(map[string]bool),
-			Provider:           "NVIDIA",
-			Model:              info.model,
-		}
-
-		if gpuProcesses, exists := processes[info.index]; exists {
-			for _, proc := range gpuProcesses {
-				gpuUsage.Processes = append(gpuUsage.Processes, proc)
-				gpuUsage.Users[proc.User] = true
-			}
-		}
-
-		usage[info.index] = gpuUsage
+		return nil, fmt.Errorf("failed to parse NVIDIA GPU status: %w", err)
 	}
 
 	return usage, nil
@@ -94,135 +67,105 @@ func (n *NVIDIAProvider) GetGPUCount(ctx context.Context) (int, error) {
 	return count, nil
 }
 
-type gpuInfoEntry struct {
-	index              int
-	uuid               string
-	model              string
-	memoryMB           int
-	utilizationPercent int
+type nvidiaSMIQueryXML struct {
+	GPUs []nvidiaGPUXML `xml:"gpu"`
 }
 
-// queryGPUInfo queries GPU index, UUID, model name, and memory usage in a single nvidia-smi call.
-func (n *NVIDIAProvider) queryGPUInfo(ctx context.Context) ([]gpuInfoEntry, error) {
-	cmd := exec.CommandContext(ctx, "nvidia-smi",
-		"--query-gpu=index,gpu_uuid,name,memory.used,utilization.gpu",
-		"--format=csv,noheader,nounits")
-
-	output, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("nvidia-smi failed: %v", err)
-	}
-
-	var entries []gpuInfoEntry
-	scanner := bufio.NewScanner(strings.NewReader(string(output)))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-
-		fields := strings.Split(line, ", ")
-		if len(fields) < 5 {
-			continue
-		}
-
-		index, err := strconv.Atoi(strings.TrimSpace(fields[0]))
-		if err != nil {
-			continue
-		}
-
-		uuid := strings.TrimSpace(fields[1])
-
-		model := strings.TrimSpace(fields[2])
-		model = strings.TrimPrefix(model, "NVIDIA ")
-
-		memoryMB, err := strconv.Atoi(strings.TrimSpace(fields[3]))
-		if err != nil {
-			continue
-		}
-
-		// utilization.gpu can be "N/A" on some systems (e.g. virtual GPUs);
-		// treat an unparseable value as 0
-		utilizationPercent, _ := strconv.Atoi(strings.TrimSpace(fields[4]))
-
-		entries = append(entries, gpuInfoEntry{
-			index:              index,
-			uuid:               uuid,
-			model:              model,
-			memoryMB:           memoryMB,
-			utilizationPercent: utilizationPercent,
-		})
-	}
-
-	return entries, scanner.Err()
+type nvidiaGPUXML struct {
+	ProductName   string `xml:"product_name"`
+	MinorNumber   string `xml:"minor_number"`
+	FBMemoryUsage struct {
+		Used string `xml:"used"`
+	} `xml:"fb_memory_usage"`
+	Utilization struct {
+		GPU string `xml:"gpu_util"`
+	} `xml:"utilization"`
+	Processes struct {
+		Entries []nvidiaProcessXML `xml:"process_info"`
+	} `xml:"processes"`
 }
 
-// queryGPUProcesses queries GPU processes via nvidia-smi, using a pre-built UUID-to-index map.
-func (n *NVIDIAProvider) queryGPUProcesses(ctx context.Context, uuidMap map[string]int) (map[int][]types.GPUProcessInfo, error) {
-	cmd := exec.CommandContext(ctx, "nvidia-smi",
-		"--query-compute-apps=pid,process_name,gpu_uuid,used_memory",
-		"--format=csv,noheader")
+type nvidiaProcessXML struct {
+	PID         string `xml:"pid"`
+	Type        string `xml:"type"`
+	ProcessName string `xml:"process_name"`
+	UsedMemory  string `xml:"used_memory"`
+}
 
-	output, err := cmd.Output()
+// parseNVIDIASMIQueryXML extracts the fields canhazgpu needs from
+// "nvidia-smi -q -x". The detailed query gives card and process information in
+// one driver request, unlike the two CSV query modes.
+func parseNVIDIASMIQueryXML(data []byte) (map[int]*types.GPUUsage, error) {
+	var query nvidiaSMIQueryXML
+	if err := xml.Unmarshal(data, &query); err != nil {
+		return nil, err
+	}
+
+	usage := make(map[int]*types.GPUUsage, len(query.GPUs))
+	for _, gpu := range query.GPUs {
+		gpuID, err := parseNVIDIASMIInteger(gpu.MinorNumber)
+		if err != nil {
+			return nil, fmt.Errorf("invalid GPU minor number %q: %w", gpu.MinorNumber, err)
+		}
+
+		gpuUsage := &types.GPUUsage{
+			GPUID:              gpuID,
+			MemoryMB:           parseNVIDIASMIValue(gpu.FBMemoryUsage.Used),
+			UtilizationPercent: parseNVIDIASMIValue(gpu.Utilization.GPU),
+			Processes:          []types.GPUProcessInfo{},
+			Users:              make(map[string]bool),
+			Provider:           "NVIDIA",
+			Model:              strings.TrimPrefix(strings.TrimSpace(gpu.ProductName), "NVIDIA "),
+		}
+
+		for _, process := range gpu.Processes.Entries {
+			if !isNVIDIAComputeProcess(process.Type) {
+				continue
+			}
+
+			pid, err := parseNVIDIASMIInteger(process.PID)
+			if err != nil {
+				continue
+			}
+
+			user, err := getProcessOwner(pid)
+			if err != nil {
+				user = "unknown"
+			}
+
+			procInfo := types.GPUProcessInfo{
+				PID:            pid,
+				ProcessName:    strings.TrimSpace(process.ProcessName),
+				User:           user,
+				MemoryMB:       parseNVIDIASMIValue(process.UsedMemory),
+				ElapsedSeconds: getProcessElapsedSeconds(pid),
+			}
+			gpuUsage.Processes = append(gpuUsage.Processes, procInfo)
+			gpuUsage.Users[user] = true
+		}
+
+		usage[gpuID] = gpuUsage
+	}
+
+	return usage, nil
+}
+
+func isNVIDIAComputeProcess(processType string) bool {
+	return strings.Contains(strings.ToUpper(strings.TrimSpace(processType)), "C")
+}
+
+func parseNVIDIASMIValue(value string) int {
+	parsed, err := parseNVIDIASMIInteger(value)
 	if err != nil {
-		// nvidia-smi returns non-zero when no processes are found
-		if exitErr, ok := err.(*exec.ExitError); ok && len(exitErr.Stderr) == 0 {
-			return make(map[int][]types.GPUProcessInfo), nil
-		}
-		return nil, fmt.Errorf("nvidia-smi processes query failed: %v", err)
+		return 0
 	}
+	return parsed
+}
 
-	processes := make(map[int][]types.GPUProcessInfo)
-	scanner := bufio.NewScanner(strings.NewReader(string(output)))
-
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-
-		fields := strings.Split(line, ", ")
-		if len(fields) < 4 {
-			continue
-		}
-
-		pid, err := strconv.Atoi(strings.TrimSpace(fields[0]))
-		if err != nil {
-			continue
-		}
-
-		processName := strings.TrimSpace(fields[1])
-		gpuUUID := strings.TrimSpace(fields[2])
-		memoryStr := strings.TrimSpace(fields[3])
-
-		// Parse memory (remove " MiB" suffix if present)
-		memoryStr = strings.TrimSuffix(memoryStr, " MiB")
-		memoryMB, err := strconv.Atoi(memoryStr)
-		if err != nil {
-			memoryMB = 0
-		}
-
-		gpuID, ok := uuidMap[gpuUUID]
-		if !ok {
-			continue
-		}
-
-		// Get process owner
-		user, err := getProcessOwner(pid)
-		if err != nil {
-			user = "unknown"
-		}
-
-		procInfo := types.GPUProcessInfo{
-			PID:            pid,
-			ProcessName:    processName,
-			User:           user,
-			MemoryMB:       memoryMB,
-			ElapsedSeconds: getProcessElapsedSeconds(pid),
-		}
-
-		processes[gpuID] = append(processes[gpuID], procInfo)
+func parseNVIDIASMIInteger(value string) (int, error) {
+	fields := strings.Fields(strings.TrimSpace(value))
+	if len(fields) == 0 {
+		return 0, fmt.Errorf("missing value")
 	}
-
-	return processes, scanner.Err()
+	return strconv.Atoi(fields[0])
 }
