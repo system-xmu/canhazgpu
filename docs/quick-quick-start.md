@@ -53,8 +53,8 @@ canhazgpu cancel 45b590f7  # 排队中的直接出队；跑着的会被 SIGTERM�
 
 ## 3. 让 Agent 使用 canhazgpu
 
-从源码执行 `make install` 或按预编译归档的安装步骤安装后，共享 GPU
-规则位于 `/usr/local/share/canhazgpu/AGENTS.md`。将它导入 Agent 的全局
+从源码执行 `make install` 或按预编译归档的安装步骤安装后，会安装[共享 GPU规则](../share/canhazgpu/AGENTS.md)
+到 `/usr/local/share/canhazgpu/AGENTS.md`。将它导入 Agent 的全局
 指令文件后，Agent 会在启动 GPU 工作负载前使用 canhazgpu。
 
 ### Codex

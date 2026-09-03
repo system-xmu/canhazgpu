@@ -24,6 +24,8 @@ If your needs are more than this, you probably want something more powerful like
 
 ## Quick Start
 
+> [Very quick Start Guide (zh)](docs/quick-quick-start.md)
+
 ```bash
 # Start Redis server listening on localhost:6379
 # This is the default configuration in most cases.
@@ -94,13 +96,14 @@ canhazgpu web --port 8080
 ![canhazgpu Dashboard Screenshot](docs/images/web-screenshot.png)
 
 The web dashboard provides:
+
 - Real-time GPU status monitoring with automatic refresh
 - Queue status with wait times and allocation progress
 - Interactive reservation reports with customizable time periods
 - Visual status indicators and usage visualization
 - Quick access to documentation and source code
 
-Start the dashboard with `canhazgpu web` and access it at http://localhost:8080
+Start the dashboard with `canhazgpu web` and access it at <http://localhost:8080>
 
 ## Documentation
 
