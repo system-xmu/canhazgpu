@@ -76,8 +76,9 @@ If not installed, install ROCm drivers for your system:
 ### Shared Ubuntu/Debian Host
 
 For a single GPU server shared by multiple local users, use the repository's
-system installer. It installs Redis bound to loopback, builds the version from
-the checked-out source, installs the command for all users, initializes the
+system installer. It installs a dedicated Redis instance bound to loopback on
+port 6380, builds the version from the checked-out source, installs the command
+for all users, initializes the
 detected GPU pool, and enables a root-owned warning-only `guard` service. It
 uses a compatible system Go toolchain when available; otherwise it downloads a
 checksum-verified Go toolchain into `/var/cache/canhazgpu`.

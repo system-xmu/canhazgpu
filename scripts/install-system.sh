@@ -4,7 +4,7 @@ set -Eeuo pipefail
 prefix=/usr/local
 config_dir=/etc/canhazgpu
 redis_host=127.0.0.1
-redis_port=6379
+redis_port=6380
 redis_db=0
 upgrade=0
 go_proxy="${GOPROXY:-https://goproxy.cn,direct}"
@@ -58,6 +58,9 @@ config_file="$config_dir/config.yaml"
 binary_path="$prefix/lib/canhazgpu/canhazgpu"
 wrapper_path="$prefix/bin/canhazgpu"
 guard_unit=/etc/systemd/system/canhazgpu-guard.service
+redis_config_file="$config_dir/redis.conf"
+redis_unit=/etc/systemd/system/canhazgpu-redis.service
+redis_data_dir=/var/lib/canhazgpu-redis
 
 for source_file in \
   "$repo_dir/go.mod" \
@@ -66,13 +69,15 @@ for source_file in \
   "$repo_dir/autocomplete_canhazgpu.zsh" \
   "$repo_dir/share/canhazgpu/AGENTS.md" \
   "$repo_dir/deploy/canhazgpu.config.yaml" \
+  "$repo_dir/deploy/canhazgpu-redis.conf" \
+  "$repo_dir/deploy/canhazgpu-redis.service" \
   "$repo_dir/deploy/canhazgpu-guard.service" \
   "$repo_dir/scripts/canhazgpu-wrapper.sh"; do
   [[ -f "$source_file" ]] || die "missing required source file: $source_file"
 done
 
 if (( ! upgrade )); then
-  for target in "$binary_path" "$wrapper_path" "$prefix/bin/chg" "$config_file" "$guard_unit"; do
+  for target in "$binary_path" "$wrapper_path" "$prefix/bin/chg" "$config_file" "$redis_config_file" "$redis_unit" "$guard_unit"; do
     [[ ! -e "$target" && ! -L "$target" ]] || die "existing deployment found at $target; use --upgrade after reviewing it"
   done
 fi
@@ -93,7 +98,15 @@ if ((${#missing_packages[@]})); then
 else
   printf 'Reusing installed system dependencies; skipping APT refresh.\n'
 fi
-systemctl enable --now redis-server
+
+install -d -m 0755 "$config_dir"
+install -d -o redis -g redis -m 0750 "$redis_data_dir"
+if (( ! upgrade )) || [[ ! -e "$redis_config_file" ]]; then
+  install -m 0640 -o root -g redis "$repo_dir/deploy/canhazgpu-redis.conf" "$redis_config_file"
+fi
+install -m 0644 "$repo_dir/deploy/canhazgpu-redis.service" "$redis_unit"
+systemctl daemon-reload
+systemctl enable --now canhazgpu-redis
 redis-cli -h "$redis_host" -p "$redis_port" -n "$redis_db" ping | grep -qx PONG || die "Redis is not reachable without authentication"
 
 listeners="$(ss -ltnH "( sport = :$redis_port )" | awk '{print $4}')"
@@ -185,7 +198,7 @@ if (( ! upgrade )) || [[ ! -e "$config_file" ]]; then
   install -m 0644 "$repo_dir/deploy/canhazgpu.config.yaml" "$config_file"
 fi
 
-if [[ "$pool_initialized" == 0 ]]; then
+if [[ "$pool_initialized" == 0 && $upgrade -eq 0 ]]; then
   "$wrapper_path" admin --gpus "$gpu_count" --provider "$gpu_provider"
 fi
 

@@ -1,7 +1,7 @@
 [Unit]
 Description=canhazgpu GPU reservation guard
-After=redis-server.service
-Requires=redis-server.service
+After=network.target canhazgpu-redis.service
+Wants=canhazgpu-redis.service
 
 [Service]
 Type=simple
