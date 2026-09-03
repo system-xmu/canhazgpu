@@ -73,6 +73,35 @@ If not installed, install ROCm drivers for your system:
 
 ## Install canhazgpu
 
+### Shared Ubuntu/Debian Host
+
+For a single GPU server shared by multiple local users, use the repository's
+system installer. It installs Redis bound to loopback, builds the version from
+the checked-out source with a checksum-verified temporary Go toolchain, installs
+the command for all users, initializes the detected GPU pool, and enables a
+root-owned warning-only `guard` service.
+
+```bash
+sudo ./scripts/install-system.sh
+```
+
+The installer intentionally refuses to overwrite an existing deployment or GPU
+pool. To update the binary, completion files, shared agent policy, and systemd
+unit while preserving Redis state and `/etc/canhazgpu/config.yaml`, run:
+
+```bash
+sudo ./scripts/install-system.sh --upgrade
+```
+
+The initial configuration is stored at `/etc/canhazgpu/config.yaml`; the
+system-wide `canhazgpu` wrapper always loads it. The guard starts with
+`enforce: false`, so it records and warns about unreserved usage but never kills
+jobs. Review violations before changing that setting and restarting the guard.
+
+The installer does not deploy the optional web dashboard because it has no
+authentication. Bind it to loopback and place it behind an authenticated reverse
+proxy or access it through SSH tunneling.
+
 ### Option 1: Homebrew (Recommended)
 
 The easiest way to install on macOS or Linux:

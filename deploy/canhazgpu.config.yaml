@@ -1,0 +1,29 @@
+# Shared-host defaults. Per-command flags can still override these values.
+redis:
+  host: "127.0.0.1"
+  port: 6379
+  db: 0
+
+memory:
+  threshold: 100
+
+run:
+  gpus: 1
+  timeout: ""
+  idle-timeout: "30m"
+
+reserve:
+  gpus: 1
+  duration: "4h"
+  idle-timeout: "30m"
+
+guard:
+  interval: "15s"
+  grace: "60s"
+  confirmations: 2
+  warn-interval: "5m"
+  max-warnings: 3
+  enforce: false
+  channels: ["process", "tty", "log"]
+  log-file: "/var/log/canhazgpu-guard.log"
+  exclude-users: ["root"]

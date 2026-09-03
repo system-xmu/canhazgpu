@@ -1,0 +1,14 @@
+[Unit]
+Description=canhazgpu GPU reservation guard
+After=redis-server.service
+Requires=redis-server.service
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/local/lib/canhazgpu/canhazgpu --config /etc/canhazgpu/config.yaml guard
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
