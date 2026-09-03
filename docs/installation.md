@@ -77,9 +77,10 @@ If not installed, install ROCm drivers for your system:
 
 For a single GPU server shared by multiple local users, use the repository's
 system installer. It installs Redis bound to loopback, builds the version from
-the checked-out source with a checksum-verified temporary Go toolchain, installs
-the command for all users, initializes the detected GPU pool, and enables a
-root-owned warning-only `guard` service.
+the checked-out source, installs the command for all users, initializes the
+detected GPU pool, and enables a root-owned warning-only `guard` service. It
+uses a compatible system Go toolchain when available; otherwise it downloads a
+checksum-verified Go toolchain into `/var/cache/canhazgpu`.
 
 ```bash
 sudo ./scripts/install-system.sh
@@ -92,6 +93,11 @@ unit while preserving Redis state and `/etc/canhazgpu/config.yaml`, run:
 ```bash
 sudo ./scripts/install-system.sh --upgrade
 ```
+
+When all dependencies are already present, `--upgrade` skips the APT refresh
+and reuses the persistent Go module and compiler caches in
+`/var/cache/canhazgpu`. It still verifies Redis is local and reachable before
+installing the new binary.
 
 The initial configuration is stored at `/etc/canhazgpu/config.yaml`; the
 system-wide `canhazgpu` wrapper always loads it. The guard starts with
