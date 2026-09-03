@@ -33,6 +33,8 @@ archives:
       - autocomplete_canhazgpu.sh
       - README.md
       - LICENSE*
+      - src: share/canhazgpu/AGENTS.md
+        dst: share/canhazgpu
 
 checksum:
   name_template: 'checksums.txt'

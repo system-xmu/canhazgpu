@@ -24,3 +24,9 @@ canhazgpu
 
 # Goreleaser
 dist/
+
+# Shared installation assets. The bare `canhazgpu` rule above ignores this
+# directory name along with the built binary.
+!share/
+!share/canhazgpu/
+!share/canhazgpu/AGENTS.md

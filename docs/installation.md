@@ -88,6 +88,9 @@ This installs:
 - The `chg` short alias (symlink)
 - Bash completion for both `canhazgpu` and `chg`
 
+!!! note "Agent instructions"
+    The Homebrew formula lives in a separate tap and does not yet package the shared agent policy file. Use a source installation or a pre-built release archive when you need agent integration.
+
 To upgrade to a new version:
 
 ```bash
@@ -105,18 +108,20 @@ go install github.com/russellb/canhazgpu@latest
 export PATH="$HOME/go/bin:$PATH"
 ```
 
+!!! note "Agent instructions"
+    `go install` installs only the Go binary, so it does not install the shared agent policy file. Use a source installation or a pre-built release archive when you need Codex or Claude Code integration.
+
 ### Option 3: Pre-built Binary
 ```bash
-# Download pre-built binary (when available)
-wget https://github.com/russellb/canhazgpu/releases/latest/download/canhazgpu
-chmod +x canhazgpu
+# Download and extract the release archive matching your platform
+wget https://github.com/russellb/canhazgpu/releases/latest/download/canhazgpu_Linux_x86_64.tar.gz
+tar -xzf canhazgpu_Linux_x86_64.tar.gz
 
-# Download bash completion script (optional)
-wget https://raw.githubusercontent.com/russellb/canhazgpu/main/autocomplete_canhazgpu.sh
-
-# Install system-wide
-sudo cp canhazgpu /usr/local/bin/
-sudo cp autocomplete_canhazgpu.sh /etc/bash_completion.d/
+# Install system-wide, including shared agent instructions
+sudo mkdir -p /usr/local/bin /usr/local/share/canhazgpu /etc/bash_completion.d
+sudo install -m 755 canhazgpu /usr/local/bin/canhazgpu
+sudo install -m 644 autocomplete_canhazgpu.sh /etc/bash_completion.d/autocomplete_canhazgpu.sh
+sudo install -m 644 share/canhazgpu/AGENTS.md /usr/local/share/canhazgpu/AGENTS.md
 
 # Optional: Create short alias symlink
 sudo ln -s /usr/local/bin/canhazgpu /usr/local/bin/chg
@@ -130,6 +135,7 @@ cd canhazgpu
 
 # Build and install using Makefile
 make install
+# Installs the shared policy at /usr/local/share/canhazgpu/AGENTS.md
 
 # Optional: Install documentation dependencies for building docs
 make docs-deps

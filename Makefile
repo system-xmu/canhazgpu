@@ -1,6 +1,12 @@
 # Variables
 BINARY_NAME=canhazgpu
 BUILD_DIR=build
+PREFIX ?= /usr/local
+BINDIR ?= $(PREFIX)/bin
+SHAREDIR ?= $(PREFIX)/share
+BASH_COMPLETION_DIR ?= /etc/bash_completion.d
+ZSH_COMPLETION_DIR ?= $(SHAREDIR)/zsh/site-functions
+AGENT_INSTRUCTIONS_DIR ?= $(SHAREDIR)/canhazgpu
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 LDFLAGS=-ldflags "-X main.version=$(VERSION)"
 
@@ -9,7 +15,7 @@ LDFLAGS=-ldflags "-X main.version=$(VERSION)"
 help:
 	@echo "Go build targets:"
 	@echo "  make build        - Build the canhazgpu binary"
-	@echo "  make install      - Build and install to /usr/local/bin"
+	@echo "  make install      - Build and install to $(BINDIR)"
 	@echo "  make clean        - Clean build artifacts"
 	@echo "  make test         - Run tests (includes integration tests - may be slow)"
 	@echo "  make test-short   - Run tests (skip integration tests - fast)"
@@ -38,10 +44,12 @@ build: deps
 
 .PHONY: install
 install: build
-	@echo "Installing $(BINARY_NAME) to /usr/local/bin"
-	@sudo cp -v $(BUILD_DIR)/$(BINARY_NAME) /usr/local/bin/$(BINARY_NAME)
-	@sudo cp -v ./autocomplete_canhazgpu.sh /etc/bash_completion.d/autocomplete_canhazgpu.sh
-	@sudo cp -v ./autocomplete_canhazgpu.zsh /usr/local/share/zsh/site-functions/_canhazgpu
+	@echo "Installing $(BINARY_NAME) to $(BINDIR)"
+	@sudo mkdir -p "$(BINDIR)" "$(BASH_COMPLETION_DIR)" "$(ZSH_COMPLETION_DIR)" "$(AGENT_INSTRUCTIONS_DIR)"
+	@sudo install -m 755 "$(BUILD_DIR)/$(BINARY_NAME)" "$(BINDIR)/$(BINARY_NAME)"
+	@sudo install -m 644 ./autocomplete_canhazgpu.sh "$(BASH_COMPLETION_DIR)/autocomplete_canhazgpu.sh"
+	@sudo install -m 644 ./autocomplete_canhazgpu.zsh "$(ZSH_COMPLETION_DIR)/_canhazgpu"
+	@sudo install -m 644 ./share/canhazgpu/AGENTS.md "$(AGENT_INSTRUCTIONS_DIR)/AGENTS.md"
 
 .PHONY: clean
 clean:

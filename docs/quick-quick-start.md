@@ -51,7 +51,33 @@ canhazgpu queue            # 看 ID
 canhazgpu cancel 45b590f7  # 排队中的直接出队；跑着的会被 SIGTERM，卡上的 GPU 进程也会一并停掉，卡自动释放
 ```
 
-## 3. 交互式使用（notebook、调试、多步实验）
+## 3. 让 Agent 使用 canhazgpu
+
+从源码执行 `make install` 或按预编译归档的安装步骤安装后，共享 GPU
+规则位于 `/usr/local/share/canhazgpu/AGENTS.md`。将它导入 Agent 的全局
+指令文件后，Agent 会在启动 GPU 工作负载前使用 canhazgpu。
+
+### Codex
+
+复制执行下面一条命令。它会创建缺失的全局指令文件，并且重复执行不会重复添加引用；如果已有生效的 `AGENTS.override.md`，也会一并添加。
+
+```bash
+policy=/usr/local/share/canhazgpu/AGENTS.md; dir="${CODEX_HOME:-$HOME/.codex}"; if [ -r "$policy" ]; then mkdir -p "$dir" && for file in "$dir/AGENTS.md" "$dir/AGENTS.override.md"; do [ "$file" = "$dir/AGENTS.md" ] || [ -s "$file" ] || continue; touch "$file" && { grep -qxF "@$policy" "$file" || printf '\n@%s\n' "$policy" >> "$file"; }; done; else printf 'cannot read canhazgpu agent policy: %s\n' "$policy" >&2; fi
+```
+
+### Claude Code
+
+复制执行下面一条命令，将同一份策略导入 `~/.claude/CLAUDE.md`：
+
+```bash
+policy=/usr/local/share/canhazgpu/AGENTS.md; file="$HOME/.claude/CLAUDE.md"; if [ -r "$policy" ]; then mkdir -p "${file%/*}" && touch "$file" && { grep -qxF "@$policy" "$file" || printf '\n@%s\n' "$policy" >> "$file"; }; else printf 'cannot read canhazgpu agent policy: %s\n' "$policy" >&2; fi
+```
+
+如果安装时设置了自定义 `PREFIX`，把命令开头的 `policy=` 改为实际安装路径，例如
+`policy=/opt/canhazgpu/share/canhazgpu/AGENTS.md`。重启 Codex 或 Claude Code 后生效；
+Codex 可让它总结当前指令，Claude Code 可用 `/context` 确认文件已加载。
+
+## 4. 交互式使用（notebook、调试、多步实验）
 
 ```bash
 # 预约 1 张 GPU 4 小时，并把卡号写进环境变量
@@ -79,7 +105,7 @@ canhazgpu reserve --gpu-ids 6 --claim --duration 2h
 - 连续 15 分钟没有使用会自动释放，防止忘记（`--idle-timeout` 可调，上限 3 小时）
 - `release` 不带参数会释放你的全部 manual 预约，脚本里建议用 `--gpu-ids`
 
-## 4. 预约未来时段
+## 5. 预约未来时段
 
 ```bash
 canhazgpu schedule                       # 查看今天的排期
@@ -94,13 +120,13 @@ canhazgpu schedule --cancel 4f89853e
 
 预约到点后会自动占用你选的卡；如果之前有人占着，他们的预约会被释放（进程不会被杀掉），所以约别人的卡之前先打个招呼。
 
-## 5. 查看自己的使用历史
+## 6. 查看自己的使用历史
 
 ```bash
 canhazgpu report --days 7
 ```
 
-## 6. 收到警告怎么办
+## 7. 收到警告怎么办
 
 如果你没预约就用了 GPU，可能会在终端收到 canhazgpu 的提醒。不用慌：
 
@@ -108,7 +134,7 @@ canhazgpu report --days 7
 - 用 `canhazgpu run` 或 `canhazgpu reserve` 正常预约后再继续
 - 想了解情况可以看 `canhazgpu violations`
 
-## 7. 几条好习惯
+## 8. 几条好习惯
 
 1. 开始任务前先 `canhazgpu status`
 2. 长任务用 `run` + `--timeout`，不要裸跑
@@ -116,10 +142,10 @@ canhazgpu report --days 7
 4. 不要绕过预约直接用 GPU，会占用别人等着的资源
 5. 加 `--note`，让同事知道这张卡在跑什么
 
-## 8. 常见问题
+## 9. 常见问题
 
 | 现象 | 怎么办 |
-|---|---|
+| --- | --- |
 | `Not enough GPUs available` | `canhazgpu status` / `canhazgpu queue`，等一会或减少请求 |
 | 命令报错退出 | GPU 会自动释放，检查命令本身即可 |
 | 忘了自己约了哪张卡 | `canhazgpu status` 看 USER 列 |
