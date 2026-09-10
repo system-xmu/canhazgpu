@@ -297,7 +297,10 @@ func (c *Client) AtomicReserveGPUs(ctx context.Context, request *types.Allocatio
 						local last_released = 0
 
 						-- Parse last_released timestamp
-						if state.last_released and state.last_released ~= "" then
+						-- cjson.decode represents JSON null as cjson.null (userdata),
+						-- which is truthy in Redis Lua. Only parse actual strings so
+						-- stale states cannot make string.match raise a type error.
+						if type(state.last_released) == "string" and state.last_released ~= "" then
 							-- RFC3339 format: extract Unix timestamp
 							-- Try to convert RFC3339 to seconds since epoch
 							-- For simplicity, we'll use the current_time as a reference

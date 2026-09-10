@@ -520,6 +520,28 @@ func TestClient_AtomicReserveGPUs_MixedMode(t *testing.T) {
 	}
 }
 
+func TestClient_AtomicReserveGPUs_NullLastReleased(t *testing.T) {
+	client := setupTestRedis(t)
+	ctx := context.Background()
+
+	require.NoError(t, client.SetGPUCount(ctx, 2))
+
+	// JSON null is decoded by Redis Lua cjson as cjson.null (userdata). This
+	// state can be left behind by older versions or external cleanup paths and
+	// must not make the count-based allocator fail while ranking GPUs.
+	err := client.rdb.Set(ctx, "canhazgpu:gpu:1", `{"last_released":null}`, 0).Err()
+	require.NoError(t, err)
+
+	allocated, err := client.AtomicReserveGPUs(ctx, &types.AllocationRequest{
+		GPUCount:        1,
+		User:            "testuser",
+		ReservationType: types.ReservationTypeRun,
+	}, nil)
+
+	require.NoError(t, err)
+	require.Len(t, allocated, 1)
+}
+
 func TestClient_ProviderBackwardCompatibility(t *testing.T) {
 	client := setupTestRedis(t)
 	ctx := context.Background()
