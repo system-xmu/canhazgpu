@@ -13,6 +13,5 @@ canhazgpu. Do not start an unreserved GPU process directly.
 - If GPUs cannot be reserved, do not bypass canhazgpu to run a GPU workload.
   Report the reason and available next steps to the user.
 - If GPU use, GPU count, or the waiting policy is unclear, inspect the
-  workload or ask the user. Do not let a task wait in the queue indefinitely
-  without the user's intent.
+  workload or ask the user.
 - For other options, use `canhazgpu <command> --help` instead of guessing.
