@@ -359,7 +359,7 @@ func ExecuteRemoteCommand(ctx context.Context, host string, command string) (str
 	sshArgs := []string{
 		"-o", "BatchMode=yes",
 		"-o", "ConnectTimeout=10",
-		"-o", "StrictHostKeyChecking=accept-new",
+		"-o", "StrictHostKeyChecking=yes",
 		host,
 		command,
 	}
