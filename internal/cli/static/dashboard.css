@@ -263,8 +263,51 @@ thead th {
 .auxiliary > summary, h2 { font-weight: 650; font-size: 14px; }
 .report-controls { margin: 12px 0; gap: 12px; flex-wrap: wrap; }
 .report-controls label { color: var(--muted); display: flex; gap: 6px; align-items: center; }
+#report-idle::before { content: "○"; }
+#report-idle[aria-pressed="true"] { background: var(--accent); color: var(--accent-contrast); }
+#report-idle[aria-pressed="true"]::before { content: "✓"; }
+#reports {
+    --idle-color: #dce5eb;
+    --slice-lightness: 61%;
+}
+:root[data-theme="dark"] #reports { --idle-color: #3b4c58; --slice-lightness: 74%; }
+.report-results { display: flex; align-items: center; flex-wrap: wrap; gap: 20px; }
+#report-pie {
+    display: grid;
+    place-items: center;
+    width: min(230px, 100%);
+    aspect-ratio: 1;
+    margin: 8px auto;
+    border-radius: 50%;
+}
+.pie-center {
+    width: 68%;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: var(--surface);
+    display: grid;
+    align-content: center;
+    text-align: center;
+    gap: 2px;
+    color: var(--muted);
+    font-size: 12px;
+    pointer-events: none;
+}
+.pie-center span { max-width: 84%; margin: auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pie-center strong { font-size: 24px; color: var(--text); letter-spacing: -.03em; }
+#report-table { flex: 1 1 460px; min-width: 0; font-variant-numeric: tabular-nums; }
+#report-table :is(td, th):not(:first-child) { text-align: right; }
+#report-table td:first-child { white-space: nowrap; }
+#report-table td:nth-child(3) { font-weight: 650; }
+#report-table tr.highlight { background: var(--hover); }
+.report-key { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 7px; }
+@media (max-width: 620px) {
+    #report-pie { width: min(190px, 100%); }
+    .pie-center strong { font-size: 21px; }
+}
 #updated { font-size: 12px; }
 @media (max-width: 620px) {
+    #report-table :is(th, td) { padding: 8px 4px; font-size: 12px; }
     .overview > div { padding: 8px; }
     .overview dt { font-size: 11px; }
     .overview dd { font-size: 18px; }

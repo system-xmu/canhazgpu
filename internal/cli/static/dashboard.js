@@ -477,26 +477,118 @@ function renderTable(container, headers, rows) {
     container.replaceChildren(result);
 }
 
+const idleButton = element('report-idle');
+const pie = element('report-pie');
+const reportTable = element('report-table');
+let currentReport = null;
+
+idleButton.addEventListener('click', () => {
+    idleButton.ariaPressed = String(idleButton.ariaPressed !== 'true');
+    if (currentReport) renderReport(currentReport);
+});
+
+function renderReport({data, capacity}) {
+    const rows = [...(data.users || [])];
+    const reserved = rows.reduce((sum, user) => sum + user.gpu_hours, 0);
+    const message = element('report-message');
+    message.textContent = data.start_date + ' to ' + data.end_date + ' · ' + data.total_reservations + ' reservations';
+    let total = reserved;
+    if (idleButton.ariaPressed === 'true') {
+        if (capacity > 0 && reserved <= capacity) {
+            rows.push({name: 'Idle (est.)', gpu_hours: capacity - reserved, idle: true});
+            total = capacity;
+            message.textContent += ' · Idle estimates unreserved time using the current GPU count.';
+        } else {
+            message.textContent += ' · Cannot estimate idle time. Showing reservations only.';
+        }
+    }
+    pie.hidden = !total;
+    if (!total) {
+        reportTable.replaceChildren();
+        message.textContent += ' · No reserved GPU hours in this period.';
+        return;
+    }
+
+    const hues = [185, 262, 66, 318, 146, 24, 226, 100];
+    const stops = [];
+    const slices = [];
+    const multiple = rows.filter(row => row.gpu_hours > 0).length > 1;
+    const label = make('span');
+    const value = make('strong');
+    const unit = make('span');
+    const center = make('div', undefined, 'pie-center');
+    center.append(label, value, unit);
+    pie.replaceChildren(center);
+
+    let selected;
+    function highlight(slice) {
+        if (selected === slice) return;
+        selected?.row.classList.remove('highlight');
+        selected = slice;
+        slice?.row.classList.add('highlight');
+        label.textContent = slice ? slice.name : 'Reserved';
+        value.textContent = slice ? slice.share : reserved.toLocaleString('en-US', {maximumFractionDigits: 2});
+        unit.textContent = slice ? slice.hours + ' GPU h' : 'GPU hours';
+    }
+
+    renderTable(reportTable, ['User', 'GPU hours', 'Share', 'Run', 'Manual'], rows.map(user => [
+        user.name, user.gpu_hours.toFixed(2), (user.gpu_hours / total * 100).toFixed(1) + '%',
+        user.run_count, user.manual_count,
+    ]));
+    let end = 0;
+    reportTable.querySelectorAll('tbody tr').forEach((row, index) => {
+        const user = rows[index];
+        const hue = hues[index] ?? (index * 137.508) % 360;
+        const color = user.idle ? 'var(--idle-color)' : 'oklch(var(--slice-lightness) .135 ' + hue + ')';
+        const key = make('span', undefined, 'report-key');
+        key.style.background = color;
+        row.cells[0].prepend(key);
+
+        // Keep separators narrower than even the smallest slice.
+        const size = user.gpu_hours / total * 100;
+        const gap = multiple ? Math.min(.18, size * .08) : 0;
+        if (size > 0) {
+            if (multiple) {
+                stops.push('var(--surface) ' + end + '%', color + ' ' + (end + gap) + '% ' +
+                    (end + size - gap) + '%', 'var(--surface) ' + (end + size) + '%');
+            } else {
+                stops.push(color + ' 0% 100%');
+            }
+            end += size;
+        }
+        const slice = {row, end, name: user.name, hours: row.cells[1].textContent, share: row.cells[2].textContent};
+        slices.push(slice);
+        row.onpointerenter = () => highlight(slice);
+        row.onpointerleave = () => highlight(null);
+    });
+    pie.style.background = 'conic-gradient(' + stops.join(', ') + ')';
+    pie.onpointermove = event => {
+        const box = pie.getBoundingClientRect();
+        const x = event.clientX - box.left - box.width / 2;
+        const y = event.clientY - box.top - box.height / 2;
+        const angle = (Math.atan2(x, -y) / (2 * Math.PI) + 1) % 1;
+        highlight(Math.hypot(x, y) < box.width * .34 ? null : slices.find(slice => slice.end > angle * 100));
+    };
+    pie.onpointerleave = () => highlight(null);
+    highlight(null);
+}
+
 async function refreshReport() {
     if (!reports.open) return;
     const request = ++reportRequest;
     const message = element('report-message');
-    const target = element('report-table');
-    target.replaceChildren();
+    currentReport = null;
+    pie.hidden = true;
+    reportTable.replaceChildren();
     message.textContent = reportHost.value ? 'Loading report…' : 'No reporting hosts available.';
     if (!reportHost.value) return;
     try {
         const query = new URLSearchParams({ host: reportHost.value, days: element('report-days').value });
         const data = await getJSON('/api/report?' + query);
         if (request !== reportRequest) return;
-        if (!data.users?.length) {
-            message.textContent = 'No reservations in this period.';
-            return;
-        }
-        message.textContent = data.start_date + ' to ' + data.end_date + ' · ' + data.total_reservations + ' reservations';
-        renderTable(target, ['User', 'GPU hours', 'Share', 'Run', 'Manual'], data.users.map(user => [
-            user.name, user.gpu_hours.toFixed(2), user.percentage.toFixed(1) + '%', user.run_count, user.manual_count,
-        ]));
+        const count = hosts.find(host => host.host === reportHost.value)?.statuses?.length || 0;
+        currentReport = {data, capacity: count * 24 * Number(query.get('days'))};
+        renderReport(currentReport);
     } catch (error) {
         if (request === reportRequest) message.textContent = 'Report unavailable · ' + error.message.split('\n')[0];
     }

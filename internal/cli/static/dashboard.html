@@ -92,9 +92,13 @@
                             <option value="90">Last 90 days</option>
                         </select>
                     </label>
+                    <button type="button" class="button" id="report-idle" aria-pressed="false">Include idle</button>
                 </div>
                 <p id="report-message" class="muted" role="status"></p>
-                <div id="report-table" class="table-scroll"></div>
+                <div class="report-results">
+                    <div id="report-pie" aria-hidden="true" hidden></div>
+                    <div id="report-table" class="table-scroll"></div>
+                </div>
             </details>
         </div>
     </main>
