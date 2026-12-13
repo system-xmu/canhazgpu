@@ -394,6 +394,8 @@ type GPUStatusInfo struct {
 	MemoryMB           int           `json:"memory_mb,omitempty"`           // Memory in use as reported by the GPU provider
 	UtilizationPercent int           `json:"utilization_percent,omitempty"` // GPU utilization reported by the provider (0-100)
 
+	UtilizationKnown bool `json:"-"`
+
 	// Processes currently using this GPU, with owner and elapsed time
 	Processes []types.GPUProcessInfo `json:"processes,omitempty"`
 

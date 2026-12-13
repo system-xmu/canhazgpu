@@ -411,13 +411,10 @@ func convertJSONToStatusInfo(j JSONGPUStatus) gpu.GPUStatusInfo {
 		Note:   j.Note,
 	}
 
-	// Parse duration if present
-	if j.Duration != "" {
-		// Duration is formatted as "Xh Ym Zs", we'll store it as-is for display
-		// but we need a time.Duration for the struct
-		// For remote status, we don't have the exact duration, so we'll estimate
-		status.Duration = 0 // Will use details field instead
-	}
+	// Remote CLI durations can contain spaces between units.
+	status.Duration, _ = time.ParseDuration(strings.Join(strings.Fields(j.Duration), ""))
+	status.IdleTimeout, _ = time.ParseDuration(j.IdleTimeout)
+	status.IdleFor, _ = time.ParseDuration(j.IdleFor)
 
 	status.ReservationType = strings.ToLower(j.ReservationType)
 	status.ValidationInfo = j.ValidationInfo
@@ -429,7 +426,10 @@ func convertJSONToStatusInfo(j JSONGPUStatus) gpu.GPUStatusInfo {
 	status.ForeignProcesses = j.ForeignProcesses
 	status.ForeignMemoryMB = j.ForeignMemoryMB
 	status.Processes = j.Processes
-	status.UtilizationPercent = j.UtilizationPercent
+	if j.UtilizationPercent != nil {
+		status.UtilizationPercent = *j.UtilizationPercent
+		status.UtilizationKnown = true
+	}
 
 	if j.LastReleased != nil {
 		status.LastReleased = *j.LastReleased
@@ -880,7 +880,7 @@ type JSONGPUStatus struct {
 	// Processes currently using this GPU, with owner and elapsed time
 	Processes []types.GPUProcessInfo `json:"processes,omitempty"`
 
-	UtilizationPercent int `json:"utilization_percent,omitempty"` // GPU utilization (0-100)
+	UtilizationPercent *int `json:"utilization_percent,omitempty"` // GPU utilization (0-100)
 }
 
 // JSONModelInfo represents model information for JSON output
@@ -1014,7 +1014,7 @@ func displayGPUStatusJSON(statuses []gpu.GPUStatusInfo) error {
 
 		// Add GPU utilization if present
 		if status.UtilizationPercent > 0 {
-			jsonStatus.UtilizationPercent = status.UtilizationPercent
+			jsonStatus.UtilizationPercent = &status.UtilizationPercent
 		}
 
 		jsonStatuses[i] = jsonStatus

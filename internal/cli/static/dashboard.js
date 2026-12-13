@@ -1,0 +1,558 @@
+'use strict';
+
+const element = id => document.getElementById(id);
+const statusInfo = {
+    AVAILABLE: ['Available', 'available'],
+    IN_USE: ['Reserved', 'in-use'],
+    UNRESERVED: ['Unreserved', 'unreserved'],
+    FOREIGN: ['Foreign use', 'foreign'],
+    ERROR: ['Error', 'error'],
+};
+
+let hosts = [];
+let refreshInProgress = false;
+let reportRequest = 0;
+let hasLocalQueue = false;
+
+const search = element('search');
+const filter = element('status-filter');
+const hostCards = element('host-cards');
+const reportHost = element('report-host');
+const reports = element('reports');
+const queue = element('local-queue');
+const preferredTheme = window.matchMedia('(prefers-color-scheme: dark)');
+
+function make(tag, value, className) {
+    const node = document.createElement(tag);
+    if (value !== undefined) node.textContent = value;
+    if (className) node.className = className;
+    return node;
+}
+
+function cell(value, className) {
+    const missing = value === undefined || value === null || value === '';
+    return make('td', missing ? '—' : value, missing ? [className, 'muted'].filter(Boolean).join(' ') : className);
+}
+
+function duration(seconds) {
+    seconds = Math.max(0, Math.floor(seconds));
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor(seconds / 60) % 60;
+    const remaining = seconds % 60;
+    if (hours >= 24) return Math.floor(hours / 24) + 'd ' + (hours % 24) + 'h';
+    if (hours) return hours + 'h ' + minutes + 'm';
+    if (minutes) return minutes + 'm ' + remaining + 's';
+    return remaining + 's';
+}
+
+function age(timestamp, now) {
+    return duration((now - Date.parse(timestamp)) / 1000);
+}
+
+function displayStatus(gpu) {
+    return gpu.status === 'IN_USE' && gpu.foreign_users?.length ? 'FOREIGN' : gpu.status;
+}
+
+function badge(status) {
+    const [label, className] = Object.hasOwn(statusInfo, status) ? statusInfo[status] : ['Unknown', ''];
+    return make('span', label, ('badge ' + className).trimEnd());
+}
+
+function gpuDetails(gpu, now) {
+    const td = make('div', undefined, 'details');
+    const append = (value, className) => td.append(make('p', value, className));
+
+    switch (gpu.status) {
+        case 'AVAILABLE':
+            append(gpu.last_released ? 'Free for ' + age(gpu.last_released, now) : 'Never used');
+            break;
+        case 'IN_USE':
+            if (gpu.expiry_time) {
+                const remaining = (Date.parse(gpu.expiry_time) - now) / 1000;
+                append(remaining > 0 ? 'Expires in ' + duration(remaining) : 'Expired');
+            } else if (gpu.last_heartbeat) {
+                append('Heartbeat ' + age(gpu.last_heartbeat, now) + ' ago');
+            } else {
+                append(gpu.reservation_type === 'manual' ? 'Manual reservation' : 'Active');
+            }
+            if (gpu.idle_seconds >= 60 && gpu.idle_timeout_seconds) {
+                const remaining = gpu.idle_timeout_seconds - gpu.idle_seconds;
+                append(remaining > 0 ? 'Idle ' + duration(gpu.idle_seconds) + ' · releases in ' + duration(remaining) : 'Idle · releasing', 'subtext');
+            }
+            if (gpu.booking_id) append('Scheduled booking', 'subtext');
+            if (gpu.foreign_users?.length) append('Used by ' + gpu.foreign_users.join(', '), 'subtext');
+            break;
+        case 'UNRESERVED':
+            append('No reservation');
+            break;
+        case 'ERROR':
+            append(gpu.error || 'GPU status unavailable');
+            break;
+        default:
+            append('—', 'muted');
+    }
+
+    if (gpu.processes?.length) {
+        const details = make('details');
+        const first = gpu.processes[0];
+        let label = 'PID ' + first.pid;
+        if (first.elapsed_seconds) label += ' · ' + duration(first.elapsed_seconds);
+        if (gpu.processes.length > 1) label += ' · +' + (gpu.processes.length - 1);
+        details.append(make('summary', label));
+        const list = make('ul', undefined, 'process-list');
+        for (const process of gpu.processes) {
+            const fields = [
+                'PID ' + process.pid,
+                process.process_name?.split('/').pop(),
+                process.user,
+                process.elapsed_seconds ? duration(process.elapsed_seconds) : '',
+                Number.isInteger(process.memory_mb) ? process.memory_mb + ' MB' : '',
+            ];
+            list.append(make('li', fields.filter(Boolean).join(' · ')));
+        }
+        details.append(list);
+        td.append(details);
+    } else if (gpu.process_info) {
+        append(gpu.process_info, 'subtext');
+    } else {
+        const count = gpu.validation_info?.match(/(\d+) processes?/i)?.[1];
+        if (count) append(count + (count === '1' ? ' process' : ' processes'), 'subtext');
+    }
+    return td;
+}
+
+const dayFormat = new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Shanghai', dateStyle: 'medium'});
+const clockOptions = {timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'};
+const timeFormat = new Intl.DateTimeFormat('en-GB', clockOptions);
+const exactTimeFormat = new Intl.DateTimeFormat('en-GB', {...clockOptions, second: '2-digit'});
+const fullTime = value => dayFormat.format(new Date(value)) + ' ' + timeFormat.format(new Date(value));
+const exactTime = value => dayFormat.format(new Date(value)) + ' ' + exactTimeFormat.format(new Date(value));
+const bandLabels = {released: 'Released', current: 'Reserved', remaining: 'Remaining reservation', booking: 'Upcoming booking'};
+const sourceLabels = {status: 'Live status', schedule: 'Schedule', history: 'History'};
+const palette = [255, 35, 155, 305, 80, 210, 5, 120, 275, 55, 180, 330, 100, 230, 350, 140];
+let userColors = new Map();
+
+function updateUserColors() {
+    const users = new Set();
+    for (const {statuses, timeline} of hosts) {
+        for (const gpu of statuses || []) {
+            for (const user of [gpu.user, ...(gpu.unreserved_users || []), ...(gpu.foreign_users || [])]) {
+                if (user) users.add(user);
+            }
+        }
+        for (const bands of Object.values(timeline?.bands || {})) {
+            for (const {user} of bands) {
+                if (user) users.add(user);
+            }
+        }
+    }
+    const colors = new Map([...userColors].filter(([user]) => users.has(user)));
+    const used = new Set(colors.values());
+    for (const user of [...users].sort()) {
+        if (colors.has(user)) continue;
+        let hash = 0;
+        for (const char of user) hash = (Math.imul(hash, 31) + char.codePointAt(0)) >>> 0;
+        const offset = hash % palette.length;
+        const candidates = palette.slice(offset).concat(palette.slice(0, offset));
+        let color = candidates[0];
+        let bestDistance = -1;
+        for (const hue of candidates) {
+            const distance = Math.min(360, ...Array.from(used, other => {
+                const difference = Math.abs(other - hue);
+                return Math.min(difference, 360 - difference);
+            }));
+            if (distance > bestDistance) {
+                bestDistance = distance;
+                color = hue;
+            }
+        }
+        colors.set(user, color);
+        used.add(color);
+    }
+    userColors = colors;
+}
+
+function colorUser(node, user) {
+    if (userColors.has(user)) node.style.setProperty('--user-hue', userColors.get(user));
+}
+
+function describeBand(band) {
+    return bandLabels[band.kind] + ' · ' + band.user + ' · ' + exactTime(band.start) + ' to ' +
+        exactTime(band.end) + ' · ' + duration((Date.parse(band.end) - Date.parse(band.start)) / 1000);
+}
+
+function gpuTimeline(host, gpu, bands, selected) {
+    const track = make('div', undefined, 'timeline-track');
+    const timeline = host.timeline;
+    if (!timeline) return make('p', 'Timeline unavailable', 'lane muted');
+    const start = Date.parse(timeline.start);
+    const end = Date.parse(timeline.end);
+    const toPercent = value => Math.min(100, Math.max(0, 100 * (Date.parse(value) - start) / (end - start)));
+    const marker = make('span', undefined, 'snapshot-marker');
+    marker.style.left = toPercent(timeline.collected_at) + '%';
+    marker.setAttribute('aria-hidden', 'true');
+    const laneEnds = [];
+
+    bands.forEach(band => {
+        const left = toPercent(band.start);
+        const right = toPercent(band.end);
+        if (right <= left) return;
+        let lane = laneEnds.findIndex(end => end <= left);
+        if (lane < 0) lane = laneEnds.length;
+        laneEnds[lane] = right;
+        const bar = make('button', band.user, 'timeline-band ' + band.kind);
+        bar.type = 'button';
+        bar.dataset.segment = [band.kind, band.user, band.kind === 'released' || band.kind === 'booking' ? band.start : ''].join('/');
+        colorUser(bar, band.user);
+        const description = describeBand(band);
+        const show = () => {
+            selected.closest('.host-card').querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
+            bar.setAttribute('aria-pressed', 'true');
+            selected.textContent = 'GPU ' + gpu.gpu_id + ' · ' + description + (band.note ? ' · ' + band.note : '');
+            selected.hidden = false;
+        };
+        const label = 'GPU ' + gpu.gpu_id + ' · ' + description;
+        bar.setAttribute('aria-label', label);
+        bar.setAttribute('aria-pressed', 'false');
+        bar.title = label;
+        bar.style.left = left + '%';
+        bar.style.width = (right - left) + '%';
+        bar.style.top = (3 + lane * 25) + 'px';
+        bar.addEventListener('focus', show);
+        bar.addEventListener('click', show);
+        track.append(bar);
+    });
+    track.style.height = (Math.max(1, laneEnds.length) * 25 + 3) + 'px';
+    track.append(marker);
+    track.classList.add('lane');
+    return track;
+}
+
+function gpuRow(host, gpu, bands, selected) {
+    const row = make('section', undefined, 'gpu-row');
+    row.dataset.gpu = host.host + '/' + gpu.gpu_id;
+
+    const status = displayStatus(gpu);
+    const summary = make('div', undefined, 'gpu-summary');
+    const title = make('div', undefined, 'gpu-heading');
+    title.append(make('strong', 'GPU ' + gpu.gpu_id, 'gpu-id'), badge(status));
+    const facts = make('div', undefined, 'gpu-facts');
+    const users = new Set([gpu.user, ...(gpu.unreserved_users || []), ...(gpu.foreign_users || [])].filter(Boolean));
+    for (const user of users) {
+        const owner = make('strong', user, 'user-name');
+        colorUser(owner, user);
+        facts.append(owner);
+    }
+    const elapsed = Math.max(0, ...(gpu.processes || []).map(process => process.elapsed_seconds || 0));
+    if (elapsed) {
+        facts.append(make('span', duration(elapsed) + ((gpu.processes?.length || 0) > 1 ? ' longest process' : ' running')));
+    } else if (gpu.duration > 0) {
+        facts.append(make('span', duration(gpu.duration / 1e9) + ' reserved'));
+    } else if (status === 'UNRESERVED' || gpu.processes?.length) {
+        facts.append(make('span', 'Process runtime unavailable'));
+    }
+    const next = bands.find(band => band.kind === 'booking' && Date.parse(band.start) > Date.parse(host.timeline.collected_at));
+    if (next) {
+        const booking = make('span', 'Next ' + timeFormat.format(new Date(next.start)) + ' · ' + next.user, 'next-booking user-name');
+        colorUser(booking, next.user);
+        facts.append(booking);
+    }
+    summary.append(title, facts);
+    row.append(summary, gpuTimeline(host, gpu, bands, selected));
+    return row;
+}
+
+function gpuDetailSection(host, gpu, bands, now, openEntries, openProcesses) {
+    const key = host.host + '/' + gpu.gpu_id;
+    const measured = gpu.validation_info?.match(/\b(\d+)\s*MB\b/i)?.[1];
+    const util = Number.isInteger(gpu.utilization_percent) ? gpu.utilization_percent + '%' : '—';
+    const details = make('section', undefined, 'gpu-detail');
+    details.dataset.gpuDetail = key;
+    details.append(make('h3', 'GPU ' + gpu.gpu_id));
+    const metrics = make('dl', undefined, 'gpu-metrics');
+    for (const [label, value] of [
+        ['Model', gpu.gpu_model || gpu.model_info?.model || '—'],
+        ['Memory', measured === undefined ? '—' : measured + ' MB'],
+        ['Utilization', util],
+        ['Reservation', gpu.reservation_type?.toUpperCase() || '—'],
+        ['Note', gpu.note || '—'],
+    ]) {
+        const metric = make('div');
+        metric.append(make('dt', label), make('dd', value));
+        metrics.append(metric);
+    }
+    const statusDetails = gpuDetails(gpu, now);
+    const processList = statusDetails.querySelector('details');
+    if (processList) processList.open = openProcesses.has(key);
+    details.append(metrics, statusDetails);
+    if (bands.length) {
+        const entries = make('details', undefined, 'timeline-entries');
+        entries.open = openEntries.has(key);
+        entries.append(make('summary', 'Timeline entries (' + bands.length + ')'));
+        const list = make('ul');
+        for (const band of bands) {
+            const description = describeBand(band);
+            list.append(make('li', band.note ? description + ' · ' + band.note : description));
+        }
+        entries.append(list);
+        details.append(entries);
+    }
+    return details;
+}
+
+function hostCard(host, cards, now, state) {
+    const card = make('article', undefined, 'panel host-card');
+    card.dataset.host = host.host;
+    const heading = make('header', undefined, 'host-heading');
+    heading.append(make('h2', host.host));
+    card.append(heading);
+
+    if (host.error) {
+        heading.append(badge('ERROR'));
+    } else {
+        const statuses = host.statuses || [];
+        const available = statuses.filter(gpu => gpu.status === 'AVAILABLE').length;
+        const summary = statuses.length ? available + ' / ' + statuses.length + ' available' : 'No GPUs reported';
+        heading.append(make('span', summary, 'host-summary'));
+    }
+
+    const issues = host.timeline?.issues || [];
+    for (const issue of issues) {
+        const freshness = issue.last_success_at ? ' · last successful ' + timeFormat.format(new Date(issue.last_success_at)) : '';
+        card.append(make('p', sourceLabels[issue.source] + (freshness ? ' stale' : ' unavailable') +
+            freshness + ' · ' + issue.message, 'host-error'));
+    }
+    if (host.error && !issues.length) card.append(make('p', host.error, 'host-error'));
+    if (!cards.length) return card;
+
+    const axis = make('div', undefined, 'timeline-axis');
+    axis.setAttribute('aria-hidden', 'true');
+    for (const [index, tick] of ['04:00', '08:00', '12:00', '16:00', '20:00', '00:00', '04:00'].entries()) {
+        const label = make('span', tick);
+        label.style.left = (index / 6 * 100) + '%';
+        axis.append(label);
+    }
+    const rows = make('div', undefined, 'gpu-lanes');
+    const selected = make('p', undefined, 'segment-info');
+    selected.hidden = true;
+    const details = make('details', undefined, 'host-details');
+    details.open = state.openHosts.has(host.host);
+    details.append(make('summary', 'GPU details'));
+    const detailGrid = make('div', undefined, 'gpu-detail-grid');
+    const sampledAt = Date.parse(host.timeline?.status_at) || now;
+    for (const gpu of cards) {
+        const bands = host.timeline?.bands[gpu.gpu_id] || [];
+        rows.append(gpuRow(host, gpu, bands, selected));
+        detailGrid.append(gpuDetailSection(host, gpu, bands, sampledAt, state.openEntries, state.openProcesses));
+    }
+    details.append(detailGrid);
+    card.append(axis, rows, selected, details);
+    return card;
+}
+
+function render() {
+    const query = search.value.trim().toLowerCase();
+    const status = filter.value;
+    const state = {
+        openHosts: new Set(Array.from(hostCards.querySelectorAll('.host-card:has(.host-details[open])'), card => card.dataset.host)),
+        openEntries: new Set(Array.from(hostCards.querySelectorAll('.gpu-detail:has(.timeline-entries[open])'), detail => detail.dataset.gpuDetail)),
+        openProcesses: new Set(Array.from(hostCards.querySelectorAll('.gpu-detail:has(.details details[open])'), detail => detail.dataset.gpuDetail)),
+    };
+    const selections = Array.from(hostCards.querySelectorAll('.timeline-band[aria-pressed="true"]'),
+        bar => [bar.closest('.gpu-row').dataset.gpu, bar.dataset.segment]);
+    const focused = document.activeElement;
+    const focusedHost = focused?.closest('.host-card')?.dataset.host;
+    const focusedGPU = focused?.closest('.gpu-row')?.dataset.gpu;
+    const focusedDetail = focused?.closest('.gpu-detail')?.dataset.gpuDetail;
+    const now = Date.now();
+    const groups = document.createDocumentFragment();
+    for (const host of hosts) {
+        const statuses = [...(host.statuses || [])];
+        const gpuIDs = new Set(statuses.map(gpu => gpu.gpu_id));
+        for (const id of Object.keys(host.timeline?.bands || {}).map(Number)) {
+            if (!gpuIDs.has(id)) statuses.push({gpu_id: id, status: 'UNKNOWN'});
+        }
+        const cards = statuses.filter(gpu => {
+            if (status && displayStatus(gpu) !== status && !(status === 'ERROR' && host.error)) return false;
+            const occupants = (host.timeline?.bands[gpu.gpu_id] || []).map(band => band.user);
+            const values = [host.host, 'GPU ' + gpu.gpu_id, gpu.gpu_model, gpu.model_info?.model, gpu.user,
+                gpu.note, ...(gpu.unreserved_users || []), ...(gpu.foreign_users || []), ...occupants];
+            return values.some(value => value?.toLowerCase().includes(query));
+        });
+        if (cards.length || (!status && host.host.toLowerCase().includes(query) && !host.statuses?.length)
+                || (host.error && status === 'ERROR' && host.host.toLowerCase().includes(query))) {
+            groups.append(hostCard(host, cards, now, state));
+        }
+    }
+    const empty = element('empty');
+    empty.hidden = !!groups.childElementCount;
+    empty.textContent = query || status ? 'No GPUs match these filters.' : 'No GPU status available.';
+    hostCards.replaceChildren(groups);
+    const findSegment = (gpu, segment) => hostCards.querySelector('[data-gpu="' + CSS.escape(gpu) +
+        '"] [data-segment="' + CSS.escape(segment) + '"]');
+    for (const [gpu, segment] of selections) findSegment(gpu, segment)?.click();
+    if (focusedGPU && focused.dataset.segment) {
+        findSegment(focusedGPU, focused.dataset.segment)?.focus({preventScroll: true});
+    } else if (focusedDetail && focused.matches('summary')) {
+        const selector = focused.closest('.timeline-entries') ? '.timeline-entries > summary' : '.details summary';
+        hostCards.querySelector('[data-gpu-detail="' + CSS.escape(focusedDetail) + '"] ' + selector)?.focus({preventScroll: true});
+    } else if (focusedHost && focused.matches('.host-details > summary')) {
+        hostCards.querySelector('[data-host="' + CSS.escape(focusedHost) + '"] .host-details > summary')?.focus({preventScroll: true});
+    }
+}
+
+async function getJSON(path) {
+    const response = await fetch(path, { cache: 'no-store', signal: AbortSignal.timeout(20000) });
+    if (!response.ok) throw new Error((await response.text()).trim() || 'HTTP ' + response.status);
+    return response.json();
+}
+
+async function refresh() {
+    if (refreshInProgress) return;
+    refreshInProgress = true;
+    const button = element('refresh');
+    const updated = element('updated');
+    button.disabled = true;
+    try {
+        const response = await fetch('/api/hosts/status', {cache: 'no-store', signal: AbortSignal.timeout(20000)});
+        if (response.status === 503 && response.headers.get('Retry-After') === '2') {
+            hosts = [];
+            render();
+            element('timeline-date').textContent = '04:00 to 04:00 · Beijing time';
+            for (const id of ['host-count', 'available-count', 'reserved-count', 'alert-count']) element(id).textContent = '—';
+            updated.textContent = 'Collecting GPU status…';
+            window.setTimeout(() => {
+                if (!document.hidden) refresh();
+            }, 2000);
+            return;
+        }
+        if (!response.ok) throw new Error((await response.text()).trim() || 'HTTP ' + response.status);
+        hosts = await response.json() || [];
+        updateUserColors();
+        const reporting = hosts.filter(host => !host.error && !host.timeline?.issues?.some(issue => issue.source === 'status'));
+        const cards = reporting.flatMap(host => host.statuses || []);
+        element('host-count').textContent = reporting.length + ' / ' + hosts.length;
+        element('available-count').textContent = cards.filter(gpu => gpu.status === 'AVAILABLE').length;
+        element('reserved-count').textContent = cards.filter(gpu => gpu.status === 'IN_USE').length;
+        element('alert-count').textContent = cards.filter(gpu => ['UNRESERVED', 'FOREIGN', 'ERROR'].includes(displayStatus(gpu))).length;
+        render();
+        const selected = reportHost.value;
+        reportHost.replaceChildren(...reporting.map(host => {
+            const option = make('option', host.host);
+            option.value = host.host;
+            return option;
+        }));
+        if (reporting.some(host => host.host === selected)) reportHost.value = selected;
+        hasLocalQueue = reporting.some(host => host.host === 'localhost');
+        queue.hidden = !hasLocalQueue;
+        if (hasLocalQueue && !element('queue-message').textContent) refreshQueue();
+        if (reports.open && selected !== reportHost.value) refreshReport();
+        const timeline = hosts.find(host => host.timeline)?.timeline;
+        if (timeline) {
+            element('timeline-date').textContent = fullTime(timeline.start) + ' to ' + fullTime(timeline.end) + ' · Beijing time';
+        }
+        const collected = timeline ? timeFormat.format(new Date(timeline.collected_at)) + ' Beijing time' : '—';
+        updated.textContent = 'Snapshot ' + collected + ' · ' + cards.length + ' GPUs reporting';
+    } catch (error) {
+        updated.textContent = 'Refresh failed · ' + error.message + (hosts.length ? ' · showing last update' : '');
+    } finally {
+        button.disabled = false;
+        refreshInProgress = false;
+    }
+}
+
+function renderTable(container, headers, rows) {
+    const result = make('table');
+    const top = result.createTHead().insertRow();
+    for (const header of headers) {
+        const th = make('th', header);
+        th.scope = 'col';
+        top.append(th);
+    }
+    const body = result.createTBody();
+    for (const values of rows) {
+        const row = body.insertRow();
+        for (const value of values) row.append(cell(value));
+    }
+    container.replaceChildren(result);
+}
+
+async function refreshReport() {
+    if (!reports.open) return;
+    const request = ++reportRequest;
+    const message = element('report-message');
+    const target = element('report-table');
+    target.replaceChildren();
+    message.textContent = reportHost.value ? 'Loading report…' : 'No reporting hosts available.';
+    if (!reportHost.value) return;
+    try {
+        const query = new URLSearchParams({ host: reportHost.value, days: element('report-days').value });
+        const data = await getJSON('/api/report?' + query);
+        if (request !== reportRequest) return;
+        if (!data.users?.length) {
+            message.textContent = 'No reservations in this period.';
+            return;
+        }
+        message.textContent = data.start_date + ' to ' + data.end_date + ' · ' + data.total_reservations + ' reservations';
+        renderTable(target, ['User', 'GPU hours', 'Share', 'Run', 'Manual'], data.users.map(user => [
+            user.name, user.gpu_hours.toFixed(2), user.percentage.toFixed(1) + '%', user.run_count, user.manual_count,
+        ]));
+    } catch (error) {
+        if (request === reportRequest) message.textContent = 'Report unavailable · ' + error.message.split('\n')[0];
+    }
+}
+
+async function refreshQueue() {
+    if (!hasLocalQueue || document.hidden) return;
+    const message = element('queue-message');
+    const target = element('queue-table');
+    try {
+        const data = await getJSON('/api/queue');
+        if (!data.entries?.length) {
+            target.replaceChildren();
+            message.textContent = 'No reservations waiting.';
+            return;
+        }
+        message.textContent = data.total_waiting + ' waiting';
+        renderTable(target, ['User', 'Requested', 'Allocated', 'Waiting'], data.entries.map(entry => [
+            entry.user, entry.requested_ids?.join(', ') || entry.requested_count,
+            entry.allocated_gpus?.length || 0, duration(entry.wait_time_seconds || 0),
+        ]));
+    } catch (error) {
+        target.replaceChildren();
+        message.textContent = 'Queue unavailable · ' + error.message;
+    }
+}
+
+function setTheme(theme) {
+    document.documentElement.dataset.theme = theme;
+    element('theme-toggle').textContent = theme === 'dark' ? 'Light mode' : 'Dark mode';
+}
+
+setTheme(localStorage.getItem('theme') || (preferredTheme.matches ? 'dark' : 'light'));
+preferredTheme.addEventListener('change', event => {
+    if (!localStorage.getItem('theme')) setTheme(event.matches ? 'dark' : 'light');
+});
+element('theme-toggle').addEventListener('click', () => {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    localStorage.setItem('theme', next);
+    setTheme(next);
+});
+
+search.addEventListener('input', render);
+filter.addEventListener('change', render);
+element('refresh').addEventListener('click', refresh);
+reportHost.addEventListener('change', refreshReport);
+element('report-days').addEventListener('change', refreshReport);
+reports.addEventListener('toggle', refreshReport);
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refresh();
+});
+setInterval(() => {
+    if (!document.hidden) refresh();
+}, 30000);
+setInterval(refreshQueue, 5000);
+setInterval(() => {
+    if (!document.hidden && reports.open) refreshReport();
+}, 300000);
+refresh();

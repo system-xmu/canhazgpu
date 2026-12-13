@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>CHG · GPU Status</title>
+    <link rel="stylesheet" href="/static/dashboard.css">
+    <script src="/static/dashboard.js" defer></script>
+</head>
+<body>
+    <header class="site-header">
+        <div class="shell masthead">
+            <div class="identity"><span class="brand">CHG</span><span class="host-label">{{.Hostname}}{{if .Demo}} · Demo{{end}}</span></div>
+            <button type="button" class="button" id="theme-toggle" aria-label="Switch color theme">Theme</button>
+        </div>
+    </header>
+
+    <main class="shell">
+        <div class="page-header">
+            <div>
+                <h1>GPU status</h1>
+                <p id="updated" class="muted" role="status">Connecting to hosts…</p>
+            </div>
+            <button type="button" class="button primary" id="refresh">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                    <path d="M16 9a6 6 0 1 0-1.4 5M16 4v5h-5"/>
+                </svg>
+                Refresh
+            </button>
+        </div>
+
+        <dl class="overview" aria-label="Current GPU counts">
+            <div><dt>Reporting hosts</dt><dd id="host-count">—</dd></div>
+            <div><dt>Available</dt><dd class="positive" id="available-count">—</dd></div>
+            <div><dt>Reserved</dt><dd id="reserved-count">—</dd></div>
+            <div><dt>Usage alerts</dt><dd class="warning" id="alert-count">—</dd></div>
+        </dl>
+
+        <section aria-labelledby="timeline-title">
+            <div class="timeline-heading">
+                <div>
+                    <h2 id="timeline-title">Today's GPU timeline</h2>
+                    <p id="timeline-date" class="muted">04:00 to 04:00 · Beijing time</p>
+                </div>
+                <ul class="timeline-legend" aria-label="Timeline legend">
+                    <li><i class="released"></i>Released reservations</li>
+                    <li><i class="current"></i>Reserved now</li>
+                    <li><i class="booking"></i>Upcoming</li>
+                    <li><i class="legend-now"></i>Snapshot</li>
+                </ul>
+            </div>
+            <div class="toolbar">
+                <label class="search">
+                    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                        <circle cx="8.5" cy="8.5" r="4.5"/><path d="m12 12 4 4"/>
+                    </svg>
+                    <input id="search" type="search" aria-label="Search hosts, GPUs or users" placeholder="Search hosts, GPUs or users">
+                </label>
+                <label class="filter">Status
+                    <select id="status-filter">
+                        <option value="">All</option>
+                        <option value="AVAILABLE">Available</option>
+                        <option value="IN_USE">Reserved</option>
+                        <option value="UNRESERVED">Unreserved</option>
+                        <option value="FOREIGN">Foreign use</option>
+                        <option value="ERROR">Error</option>
+                    </select>
+                </label>
+            </div>
+            <div id="host-cards" class="host-cards"></div>
+            <p id="empty" class="empty" hidden>No GPU status available.</p>
+        </section>
+
+        <div class="secondary">
+            <section class="panel auxiliary" id="local-queue" hidden>
+                <h2>Local reservation queue</h2>
+                <p id="queue-message" class="muted" role="status"></p>
+                <div id="queue-table" class="table-scroll"></div>
+            </section>
+            <details class="panel auxiliary" id="reports">
+                <summary>Reservation report</summary>
+                <div class="report-controls">
+                    <label>Host <select id="report-host"></select></label>
+                    <label>Period
+                        <select id="report-days">
+                            <option value="1">Last 24 hours</option>
+                            <option value="3">Last 3 days</option>
+                            <option value="7">Last 7 days</option>
+                            <option value="14">Last 14 days</option>
+                            <option value="30" selected>Last 30 days</option>
+                            <option value="60">Last 60 days</option>
+                            <option value="90">Last 90 days</option>
+                        </select>
+                    </label>
+                </div>
+                <p id="report-message" class="muted" role="status"></p>
+                <div id="report-table" class="table-scroll"></div>
+            </details>
+        </div>
+    </main>
+</body>
+</html>

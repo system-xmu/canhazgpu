@@ -298,3 +298,30 @@ func TestDisplayGPUStatusTable_ConditionalModelColumn(t *testing.T) {
 	assert.Contains(t, outputWithModel, "MEMORY", "Should have MEMORY column")
 	assert.Contains(t, outputWithModel, "meta-llama/Llama-2-7b-chat-hf", "Should display the detected model")
 }
+
+func TestRemoteGPUStatusPreservesDashboardFields(t *testing.T) {
+	zero := 0
+	remote := JSONGPUStatus{
+		GPUID: 1, Status: "IN_USE", User: "alice", ReservationType: "RUN",
+		Duration: "52h 8m 9s", IdleTimeout: "30m", IdleFor: "1h2m",
+		ValidationInfo: "8192MB, 1 processes", UtilizationPercent: &zero,
+		Note: "baseline", ForeignUsers: []string{"bob"},
+		Processes: []types.GPUProcessInfo{{PID: 314, ElapsedSeconds: 120}},
+	}
+
+	legacy := remote
+	legacy.UtilizationPercent = nil
+	rows := convertToJSONStatuses([]gpu.GPUStatusInfo{
+		convertJSONToStatusInfo(remote),
+		convertJSONToStatusInfo(legacy),
+	})
+	assert.Equal(t, int64(52*time.Hour+8*time.Minute+9*time.Second), rows[0].Duration)
+	assert.EqualValues(t, 1800, rows[0].IdleTimeout)
+	assert.EqualValues(t, 3720, rows[0].IdleFor)
+	assert.Equal(t, remote.ValidationInfo, rows[0].ValidationInfo)
+	assert.Equal(t, remote.Note, rows[0].Note)
+	assert.Equal(t, remote.ForeignUsers, rows[0].ForeignUsers)
+	assert.Equal(t, remote.Processes, rows[0].Processes)
+	assert.Equal(t, &zero, rows[0].Utilization)
+	assert.Nil(t, rows[1].Utilization)
+}
