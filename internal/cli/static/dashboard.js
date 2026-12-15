@@ -126,7 +126,7 @@ const exactTimeFormat = new Intl.DateTimeFormat('en-GB', {...clockOptions, secon
 const fullTime = value => dayFormat.format(new Date(value)) + ' ' + timeFormat.format(new Date(value));
 const exactTime = value => dayFormat.format(new Date(value)) + ' ' + exactTimeFormat.format(new Date(value));
 const bandLabels = {released: 'Released', current: 'Reserved', remaining: 'Remaining reservation', booking: 'Upcoming booking'};
-const sourceLabels = {status: 'Live status', schedule: 'Schedule', history: 'History'};
+const sourceLabels = {status: 'Live status', schedule: 'Schedule', history: 'History', queue: 'Queue'};
 const palette = [255, 35, 155, 305, 80, 210, 5, 120, 275, 55, 180, 330, 100, 230, 350, 140];
 let userColors = new Map();
 
