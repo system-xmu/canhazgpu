@@ -132,7 +132,7 @@ let userColors = new Map();
 
 function updateUserColors() {
     const users = new Set();
-    for (const {statuses, timeline} of hosts) {
+    for (const {statuses, timeline, queue} of hosts) {
         for (const gpu of statuses || []) {
             for (const user of [gpu.user, ...(gpu.unreserved_users || []), ...(gpu.foreign_users || [])]) {
                 if (user) users.add(user);
@@ -142,6 +142,12 @@ function updateUserColors() {
             for (const {user} of bands) {
                 if (user) users.add(user);
             }
+        }
+        for (const entry of queue?.entries || []) {
+            if (entry.user) users.add(entry.user);
+        }
+        for (const task of queue?.running || []) {
+            if (task.user) users.add(task.user);
         }
     }
     const colors = new Map([...userColors].filter(([user]) => users.has(user)));
@@ -326,33 +332,104 @@ function gpuDetailSection(host, gpu, bands, now, openEntries, openProcesses) {
     return details;
 }
 
-function hostQueueSection(host) {
-    const section = make('section', undefined, 'host-queue');
+function hostQueueSection(host, now, expandedNotes) {
     const entries = host.queue?.entries || [];
     const running = host.queue?.running || [];
-    section.append(make('h3', 'Queue · ' + entries.length + ' waiting'));
-    if (!host.queue) {
-        section.append(make('p', 'Queue data unavailable', 'muted'));
-    } else if (!entries.length) {
-        section.append(make('p', 'No tasks waiting.', 'muted'));
-    } else {
-        section.append(make('div', undefined, 'table-scroll'));
-        renderTable(section.lastElementChild, ['User', 'Task', 'Requested GPUs', 'Allocated', 'Waiting', 'Note'], entries.map(entry => [
-            entry.user, entry.id?.slice(0, 8) || '—',
-            entry.requested_ids?.length ? entry.requested_ids.join(', ') : entry.requested_count + ' GPUs',
-            (entry.allocated_gpus?.length || 0) + '/' + (entry.requested_ids?.length || entry.requested_count) +
-                (entry.allocated_gpus?.length ? ' · GPU ' + entry.allocated_gpus.join(', ') : ''),
-            duration(entry.wait_time_seconds || 0), entry.note || '—',
-        ]));
+    if (!entries.length && !running.length) return null;
+
+    const items = [];
+    entries.forEach((entry, index) => {
+        const requestedCount = entry.requested_ids?.length || entry.requested_count || 0;
+        let gpus = entry.requested_ids?.length
+            ? 'GPU ' + entry.requested_ids.join(', ')
+            : requestedCount + (requestedCount === 1 ? ' GPU' : ' GPUs');
+        let gpuTitle = 'Requested ' + gpus;
+        if (entry.allocated_gpus?.length) {
+            gpus += ' (' + entry.allocated_gpus.length + '/' + requestedCount + ' alloc)';
+            gpuTitle += ' · Allocated GPU ' + entry.allocated_gpus.join(', ');
+        }
+        const waited = duration(entry.wait_time_seconds || 0);
+        items.push({
+            key: host.host + '/q/' + (entry.id || index),
+            kind: 'queued',
+            state: 'Queue #' + (index + 1),
+            user: entry.user,
+            gpus,
+            gpuTitle,
+            time: waited,
+            timeTitle: 'Waiting ' + waited,
+            taskId: entry.id?.slice(0, 8) || '',
+            fullTaskId: entry.id || '',
+            note: entry.note || '',
+        });
+    });
+
+    running.forEach((task, index) => {
+        const elapsed = task.start_time ? age(task.start_time, now) : '—';
+        let timeTitle = task.start_time ? 'Running ' + elapsed : '';
+        if (task.expiry_time) {
+            const remaining = (Date.parse(task.expiry_time) - now) / 1000;
+            timeTitle += (timeTitle ? ' · ' : '') + (remaining > 0 ? 'Expires in ' + duration(remaining) : 'Expired');
+        }
+        items.push({
+            key: host.host + '/r/' + (task.task_id || index),
+            kind: 'running',
+            state: task.type === 'manual' ? 'Manual' : 'Running',
+            user: task.user,
+            gpus: task.gpus?.length ? 'GPU ' + task.gpus.join(', ') : '—',
+            gpuTitle: task.gpus?.length ? 'Using GPU ' + task.gpus.join(', ') : '',
+            time: elapsed,
+            timeTitle,
+            taskId: task.task_id?.slice(0, 8) || '',
+            fullTaskId: task.task_id || '',
+            note: task.note || '',
+        });
+    });
+
+    const section = make('section', undefined, 'host-tasks');
+    section.setAttribute('aria-label', 'Queue and running tasks');
+    const table = make('table', undefined, 'task-table');
+    const body = table.createTBody();
+    for (const item of items) {
+        const row = body.insertRow();
+        row.className = 'task-row ' + item.kind;
+        row.dataset.task = item.key;
+
+        const stateCell = make('td', undefined, 'task-state');
+        stateCell.append(make('span', item.state, 'badge ' + item.kind));
+
+        const userCell = make('td', undefined, 'task-user');
+        if (item.user) {
+            const owner = make('strong', item.user, 'user-name');
+            colorUser(owner, item.user);
+            userCell.append(owner);
+        } else {
+            userCell.textContent = '—';
+            userCell.classList.add('muted');
+        }
+
+        const gpuCell = make('td', item.gpus, 'task-gpus');
+        if (item.gpuTitle) gpuCell.title = item.gpuTitle;
+
+        const timeCell = make('td', item.time, 'task-time');
+        if (item.timeTitle) timeCell.title = item.timeTitle;
+
+        const idCell = make('td', item.taskId, 'task-id');
+        if (item.fullTaskId) idCell.title = 'Task ID: ' + item.fullTaskId;
+
+        const noteCell = make('td', item.note, 'task-note');
+        if (item.note) {
+            noteCell.title = item.note;
+            if (expandedNotes.has(item.key)) noteCell.classList.add('expanded');
+            noteCell.addEventListener('click', () => {
+                if (window.getSelection()?.toString()) return;
+                noteCell.classList.toggle('expanded');
+            });
+        }
+
+        row.append(stateCell, userCell, gpuCell, timeCell, idCell, noteCell);
     }
-    if (running.length) {
-        section.append(make('h3', 'Running tasks · ' + running.length));
-        section.append(make('div', undefined, 'table-scroll'));
-        renderTable(section.lastElementChild, ['User', 'Task', 'GPUs', 'Running', 'Note'], running.map(task => [
-            task.user, task.task_id?.slice(0, 8) || '—', task.gpus?.join(', ') || '—',
-            task.start_time ? age(task.start_time, Date.now()) : '—', task.note || '—',
-        ]));
-    }
+    section.append(table);
     return section;
 }
 
@@ -368,8 +445,13 @@ function hostCard(host, cards, now, state) {
     } else {
         const statuses = host.statuses || [];
         const available = statuses.filter(gpu => gpu.status === 'AVAILABLE').length;
-        const summary = statuses.length ? available + ' / ' + statuses.length + ' available' : 'No GPUs reported';
-        heading.append(make('span', summary, 'host-summary'));
+        const summary = make('span', undefined, 'host-summary');
+        summary.append(statuses.length ? available + ' / ' + statuses.length + ' available' : 'No GPUs reported');
+        const queuedCount = host.queue?.entries?.length || 0;
+        const runningCount = host.queue?.running?.length || 0;
+        if (queuedCount) summary.append(' · ', make('span', queuedCount + ' queued', 'host-summary-queued'));
+        if (runningCount) summary.append(' · ' + runningCount + ' running');
+        heading.append(summary);
     }
 
     const issues = host.timeline?.issues || [];
@@ -379,8 +461,11 @@ function hostCard(host, cards, now, state) {
             freshness + ' · ' + issue.message, 'host-error'));
     }
     if (host.error && !issues.length) card.append(make('p', host.error, 'host-error'));
-    card.append(hostQueueSection(host));
-    if (!cards.length) return card;
+    const queueSection = hostQueueSection(host, now, state.expandedNotes);
+    if (!cards.length) {
+        if (queueSection) card.append(queueSection);
+        return card;
+    }
 
     const axis = make('div', undefined, 'timeline-axis');
     axis.setAttribute('aria-hidden', 'true');
@@ -403,7 +488,9 @@ function hostCard(host, cards, now, state) {
         detailGrid.append(gpuDetailSection(host, gpu, bands, sampledAt, state.openEntries, state.openProcesses));
     }
     details.append(detailGrid);
-    card.append(axis, rows, selected, details);
+    card.append(axis, rows, selected);
+    if (queueSection) card.append(queueSection);
+    card.append(details);
     return card;
 }
 
@@ -414,6 +501,7 @@ function render() {
         openHosts: new Set(Array.from(hostCards.querySelectorAll('.host-card:has(.host-details[open])'), card => card.dataset.host)),
         openEntries: new Set(Array.from(hostCards.querySelectorAll('.gpu-detail:has(.timeline-entries[open])'), detail => detail.dataset.gpuDetail)),
         openProcesses: new Set(Array.from(hostCards.querySelectorAll('.gpu-detail:has(.details details[open])'), detail => detail.dataset.gpuDetail)),
+        expandedNotes: new Set(Array.from(hostCards.querySelectorAll('.task-row:has(.task-note.expanded)'), row => row.dataset.task)),
     };
     const selections = Array.from(hostCards.querySelectorAll('.timeline-band[aria-pressed="true"]'),
         bar => [bar.closest('.gpu-row').dataset.gpu, bar.dataset.segment]);
@@ -436,7 +524,9 @@ function render() {
                 gpu.note, ...(gpu.unreserved_users || []), ...(gpu.foreign_users || []), ...occupants];
             return values.some(value => value?.toLowerCase().includes(query));
         });
-        if (cards.length || (!status && host.host.toLowerCase().includes(query) && !host.statuses?.length)
+        const queueMatches = !status && query && [...(host.queue?.entries || []), ...(host.queue?.running || [])].some(item =>
+            [item.user, item.id, item.task_id, item.note].some(value => value?.toLowerCase().includes(query)));
+        if (cards.length || queueMatches || (!status && host.host.toLowerCase().includes(query) && !host.statuses?.length)
                 || (host.error && status === 'ERROR' && host.host.toLowerCase().includes(query))) {
             groups.append(hostCard(host, cards, now, state));
         }
