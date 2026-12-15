@@ -46,12 +46,18 @@ func TestDashboardBands(t *testing.T) {
 		bookings: dashboardSource[[]JSONBooking]{at: now, data: []JSONBooking{future, active, completed, cancelled}},
 		history: dashboardSource[[]types.UsageRecord]{at: now, data: []types.UsageRecord{
 			{GPUID: 0, User: "early", StartTime: types.FlexibleTime{Time: releasedStart}, EndTime: types.FlexibleTime{Time: releasedEnd}},
+			{
+				GPUID: 1, User: "alice", ActualUser: "alice1", Note: "training run", TaskID: "a1b2c3d4",
+				BookingID: "booking-1", PID: 42, ReleaseReason: "idle",
+				ReservationType: types.ReservationTypeRun,
+				StartTime:       types.FlexibleTime{Time: releasedStart}, EndTime: types.FlexibleTime{Time: releasedEnd},
+			},
 			{GPUID: 0, User: "old", StartTime: types.FlexibleTime{Time: releasedStart}, EndTime: types.FlexibleTime{Time: window.Start}},
 		}},
 	}
 	bands := host.bands(window)
 	want := []string{"released", "current", "remaining", "booking"}
-	if len(bands[0]) != len(want) || len(bands[1]) != 1 || bands[1][0].Kind != "booking" {
+	if len(bands[0]) != len(want) || len(bands[1]) != 2 || bands[1][1].Kind != "booking" {
 		t.Fatalf("unexpected bands: %+v", bands)
 	}
 	for i, kind := range want {
@@ -62,6 +68,10 @@ func TestDashboardBands(t *testing.T) {
 	if !bands[0][0].Start.Equal(releasedStart) || !bands[0][0].End.Equal(releasedEnd) ||
 		!bands[0][3].End.Equal(future.End) {
 		t.Fatalf("details must retain original times: %+v", bands[0])
+	}
+	if got := bands[1][0]; got.ActualUser != "alice1" || got.Note != "training run" || got.TaskID != "a1b2c3d4" ||
+		got.BookingID != "booking-1" || got.PID != 42 || got.ReleaseReason != "idle" || got.ReservationType != types.ReservationTypeRun {
+		t.Fatalf("historical reservation details were lost: %+v", got)
 	}
 }
 

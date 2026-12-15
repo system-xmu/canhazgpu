@@ -257,15 +257,7 @@ func (ae *AllocationEngine) ReleaseGPUs(ctx context.Context, user string) ([]int
 		// Only release manual reservations by this user
 		if state.User == user && state.Type == types.ReservationTypeManual {
 			// Record usage history
-			duration := now.Sub(state.StartTime.ToTime()).Seconds()
-			usageRecord := &types.UsageRecord{
-				User:            state.User,
-				GPUID:           gpuID,
-				StartTime:       state.StartTime,
-				EndTime:         types.FlexibleTime{Time: now},
-				Duration:        duration,
-				ReservationType: state.Type,
-			}
+			usageRecord := types.NewUsageRecord(gpuID, state, now, "released")
 
 			if err := ae.client.RecordUsageHistory(ctx, usageRecord); err != nil {
 				// Log error but don't fail the release
@@ -305,15 +297,7 @@ func (ae *AllocationEngine) ReleaseSpecificGPUs(ctx context.Context, user string
 		// Release GPU if it's reserved by this user (either manual or run type)
 		if state.User == user && (state.Type == types.ReservationTypeManual || state.Type == types.ReservationTypeRun) {
 			// Record usage history
-			duration := now.Sub(state.StartTime.ToTime()).Seconds()
-			usageRecord := &types.UsageRecord{
-				User:            state.User,
-				GPUID:           gpuID,
-				StartTime:       state.StartTime,
-				EndTime:         types.FlexibleTime{Time: now},
-				Duration:        duration,
-				ReservationType: state.Type,
-			}
+			usageRecord := types.NewUsageRecord(gpuID, state, now, "released")
 			if err := ae.client.RecordUsageHistory(ctx, usageRecord); err != nil {
 				// Log error but don't fail the release
 				fmt.Fprintf(os.Stderr, "Warning: failed to record usage history: %v\n", err)
@@ -613,7 +597,7 @@ func (ae *AllocationEngine) cleanupReservations(ctx context.Context, usage map[i
 			continue
 		}
 
-		if err := ae.recordUsage(ctx, gpuID, state, now); err != nil {
+		if err := ae.recordUsage(ctx, gpuID, state, now, reason); err != nil {
 			// Log error but don't fail the cleanup
 			fmt.Fprintf(os.Stderr, "Warning: failed to record usage history for %s: %v\n", reason, err)
 		}
@@ -683,15 +667,8 @@ func (ae *AllocationEngine) trackUnreservedActivity(ctx context.Context, gpuID i
 }
 
 // recordUsage writes a usage history record for a reservation that is ending
-func (ae *AllocationEngine) recordUsage(ctx context.Context, gpuID int, state *types.GPUState, endTime time.Time) error {
-	return ae.client.RecordUsageHistory(ctx, &types.UsageRecord{
-		User:            state.User,
-		GPUID:           gpuID,
-		StartTime:       state.StartTime,
-		EndTime:         types.FlexibleTime{Time: endTime},
-		Duration:        endTime.Sub(state.StartTime.ToTime()).Seconds(),
-		ReservationType: state.Type,
-	})
+func (ae *AllocationEngine) recordUsage(ctx context.Context, gpuID int, state *types.GPUState, endTime time.Time, reason string) error {
+	return ae.client.RecordUsageHistory(ctx, types.NewUsageRecord(gpuID, state, endTime, reason))
 }
 
 // QueuedAllocationRequest extends AllocationRequest with queue-specific options
@@ -1212,15 +1189,7 @@ func (ae *AllocationEngine) cleanupQueueEntry(ctx context.Context, entry *types.
 		// Record usage history before releasing
 		state, stateErr := ae.client.GetGPUState(ctx, gpuID)
 		if stateErr == nil && state.User == entry.User {
-			duration := now.Sub(state.StartTime.ToTime()).Seconds()
-			usageRecord := &types.UsageRecord{
-				User:            state.User,
-				GPUID:           gpuID,
-				StartTime:       state.StartTime,
-				EndTime:         types.FlexibleTime{Time: now},
-				Duration:        duration,
-				ReservationType: state.Type,
-			}
+			usageRecord := types.NewUsageRecord(gpuID, state, now, "queue_cleanup")
 			if err := ae.client.RecordUsageHistory(ctx, usageRecord); err != nil {
 				fmt.Fprintf(os.Stderr, "Warning: failed to record usage history: %v\n", err)
 			}

@@ -71,11 +71,21 @@ func (s dashboardSource[T]) issue(source string) *dashboardIssue {
 }
 
 type dashboardBand struct {
-	Kind  string    `json:"kind"`
-	User  string    `json:"user"`
-	Start time.Time `json:"start"`
-	End   time.Time `json:"end"`
-	Note  string    `json:"note,omitempty"`
+	Kind            string     `json:"kind"`
+	User            string     `json:"user"`
+	Start           time.Time  `json:"start"`
+	End             time.Time  `json:"end"`
+	Note            string     `json:"note,omitempty"`
+	ActualUser      string     `json:"actual_user,omitempty"`
+	ReservationType string     `json:"reservation_type,omitempty"`
+	TaskID          string     `json:"task_id,omitempty"`
+	BookingID       string     `json:"booking_id,omitempty"`
+	PID             int        `json:"pid,omitempty"`
+	ExpiryTime      *time.Time `json:"expiry_time,omitempty"`
+	LastHeartbeat   *time.Time `json:"last_heartbeat,omitempty"`
+	LastActivity    *time.Time `json:"last_activity,omitempty"`
+	IdleTimeout     int64      `json:"idle_timeout_seconds,omitempty"`
+	ReleaseReason   string     `json:"release_reason,omitempty"`
 }
 
 type dashboardTimeline struct {
@@ -314,14 +324,23 @@ func summarizeDashboardHost(statuses []gpu.GPUStatusInfo) *hostSummary {
 
 func (h dashboardHost) bands(window dashboardWindow) map[int][]dashboardBand {
 	bands := make(map[int][]dashboardBand)
-	add := func(id int, kind, user string, start, end time.Time, note string) {
+	add := func(id int, band dashboardBand) {
+		start, end := band.Start, band.End
 		if start.IsZero() || !start.Before(end) || !start.Before(window.End) || !end.After(window.Start) {
 			return
 		}
-		bands[id] = append(bands[id], dashboardBand{Kind: kind, User: user, Start: start, End: end, Note: note})
+		bands[id] = append(bands[id], band)
 	}
 	for _, record := range h.history.data {
-		add(record.GPUID, "released", record.User, record.StartTime.ToTime(), record.EndTime.ToTime(), "")
+		add(record.GPUID, dashboardBand{
+			Kind: "released", User: record.User, Start: record.StartTime.ToTime(), End: record.EndTime.ToTime(),
+			Note: record.Note, ActualUser: record.ActualUser, ReservationType: record.ReservationType,
+			TaskID: record.TaskID, BookingID: record.BookingID, PID: record.PID,
+			ExpiryTime:    optionalDashboardTime(record.ExpiryTime.ToTime()),
+			LastHeartbeat: optionalDashboardTime(record.LastHeartbeat.ToTime()),
+			LastActivity:  optionalDashboardTime(record.LastActivity.ToTime()), IdleTimeout: record.IdleTimeout,
+			ReleaseReason: record.ReleaseReason,
+		})
 	}
 	for _, status := range h.status.data {
 		if status.Status != "IN_USE" || status.Duration <= 0 {
@@ -341,8 +360,8 @@ func (h dashboardHost) bands(window dashboardWindow) map[int][]dashboardBand {
 		if released {
 			continue
 		}
-		add(status.GPUID, "current", status.User, start, h.status.at, status.Note)
-		add(status.GPUID, "remaining", status.User, h.status.at, status.ExpiryTime, status.Note)
+		add(status.GPUID, dashboardBand{Kind: "current", User: status.User, Start: start, End: h.status.at, Note: status.Note})
+		add(status.GPUID, dashboardBand{Kind: "remaining", User: status.User, Start: h.status.at, End: status.ExpiryTime, Note: status.Note})
 	}
 	for _, booking := range h.bookings.data {
 		if booking.Status != types.BookingStatusPending || !booking.End.After(h.bookings.at) {
@@ -352,13 +371,20 @@ func (h dashboardHost) bands(window dashboardWindow) map[int][]dashboardBand {
 			if h.statusHasBooking(id, booking.ID) {
 				continue
 			}
-			add(id, "booking", booking.User, booking.Start, booking.End, booking.Note)
+			add(id, dashboardBand{Kind: "booking", User: booking.User, Start: booking.Start, End: booking.End, Note: booking.Note})
 		}
 	}
 	for _, row := range bands {
 		sort.SliceStable(row, func(i, j int) bool { return row[i].Start.Before(row[j].Start) })
 	}
 	return bands
+}
+
+func optionalDashboardTime(value time.Time) *time.Time {
+	if value.IsZero() {
+		return nil
+	}
+	return &value
 }
 
 func (h dashboardHost) statusHasBooking(id int, bookingID string) bool {

@@ -177,8 +177,34 @@ function colorUser(node, user) {
 }
 
 function describeBand(band) {
-    return bandLabels[band.kind] + ' · ' + band.user + ' · ' + exactTime(band.start) + ' to ' +
-        exactTime(band.end) + ' · ' + duration((Date.parse(band.end) - Date.parse(band.start)) / 1000);
+    return bandLabels[band.kind] + ' · ' + band.user + ' · ' + duration((Date.parse(band.end) - Date.parse(band.start)) / 1000);
+}
+
+function timelineBandDetails(band) {
+    const fields = [
+        ['User', band.user],
+        ['Account', band.actual_user],
+        ['Reservation', band.reservation_type],
+        ['Start', exactTime(band.start)],
+        ['End', exactTime(band.end)],
+        ['Duration', duration((Date.parse(band.end) - Date.parse(band.start)) / 1000)],
+        ['Note', band.note],
+        ['Task', band.task_id],
+        ['Booking', band.booking_id],
+        ['Process', band.pid ? 'PID ' + band.pid : ''],
+        ['Expiry', band.expiry_time ? exactTime(band.expiry_time) : ''],
+        ['Last heartbeat', band.last_heartbeat ? exactTime(band.last_heartbeat) : ''],
+        ['Last activity', band.last_activity ? exactTime(band.last_activity) : ''],
+        ['Idle timeout', band.idle_timeout_seconds ? duration(band.idle_timeout_seconds) : ''],
+        ['Release reason', band.release_reason],
+    ].filter(([, value]) => value);
+    const list = make('dl', undefined, 'segment-details');
+    for (const [label, value] of fields) {
+        const item = make('div');
+        item.append(make('dt', label), make('dd', value));
+        list.append(item);
+    }
+    return list;
 }
 
 function gpuTimeline(host, gpu, bands, selected) {
@@ -208,10 +234,10 @@ function gpuTimeline(host, gpu, bands, selected) {
         const show = () => {
             selected.closest('.host-card').querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
             bar.setAttribute('aria-pressed', 'true');
-            selected.textContent = 'GPU ' + gpu.gpu_id + ' · ' + description + (band.note ? ' · ' + band.note : '');
+            selected.replaceChildren(make('strong', 'GPU ' + gpu.gpu_id + ' · ' + description), timelineBandDetails(band));
             selected.hidden = false;
         };
-        const label = 'GPU ' + gpu.gpu_id + ' · ' + description;
+        const label = 'GPU ' + gpu.gpu_id + ' · ' + description + ' · ' + exactTime(band.start) + ' to ' + exactTime(band.end);
         bar.setAttribute('aria-label', label);
         bar.setAttribute('aria-pressed', 'false');
         bar.title = label;
@@ -268,10 +294,11 @@ function gpuDetailSection(host, gpu, bands, now, openEntries, openProcesses) {
     const util = Number.isInteger(gpu.utilization_percent) ? gpu.utilization_percent + '%' : '—';
     const details = make('section', undefined, 'gpu-detail');
     details.dataset.gpuDetail = key;
-    details.append(make('h3', 'GPU ' + gpu.gpu_id));
+    const model = gpu.gpu_model || '';
+    details.append(make('h3', 'GPU ' + gpu.gpu_id + (model ? ' (' + model + ')' : '')));
     const metrics = make('dl', undefined, 'gpu-metrics');
     for (const [label, value] of [
-        ['Model', gpu.gpu_model || gpu.model_info?.model || '—'],
+        ['Compute model', gpu.model_info?.model || '—'],
         ['Memory', measured === undefined ? '—' : measured + ' MB'],
         ['Utilization', util],
         ['Reservation', gpu.reservation_type?.toUpperCase() || '—'],
@@ -333,7 +360,7 @@ function hostCard(host, cards, now, state) {
         axis.append(label);
     }
     const rows = make('div', undefined, 'gpu-lanes');
-    const selected = make('p', undefined, 'segment-info');
+    const selected = make('div', undefined, 'segment-info');
     selected.hidden = true;
     const details = make('details', undefined, 'host-details');
     details.open = state.openHosts.has(host.host);

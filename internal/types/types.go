@@ -190,6 +190,28 @@ type UsageRecord struct {
 	EndTime         FlexibleTime `json:"end_time"`
 	Duration        float64      `json:"duration_seconds"`
 	ReservationType string       `json:"reservation_type"`
+	ActualUser      string       `json:"actual_user,omitempty"`
+	Note            string       `json:"note,omitempty"`
+	TaskID          string       `json:"task_id,omitempty"`
+	BookingID       string       `json:"booking_id,omitempty"`
+	PID             int          `json:"pid,omitempty"`
+	ExpiryTime      FlexibleTime `json:"expiry_time,omitempty"`
+	LastHeartbeat   FlexibleTime `json:"last_heartbeat,omitempty"`
+	LastActivity    FlexibleTime `json:"last_activity,omitempty"`
+	IdleTimeout     int64        `json:"idle_timeout_seconds,omitempty"`
+	ReleaseReason   string       `json:"release_reason,omitempty"`
+}
+
+// NewUsageRecord preserves reservation metadata before its GPU state is cleared.
+func NewUsageRecord(gpuID int, state *GPUState, end time.Time, reason string) *UsageRecord {
+	return &UsageRecord{
+		User: state.User, ActualUser: state.ActualUser, GPUID: gpuID,
+		StartTime: state.StartTime, EndTime: FlexibleTime{Time: end},
+		Duration: end.Sub(state.StartTime.ToTime()).Seconds(), ReservationType: state.Type,
+		Note: state.Note, TaskID: state.TaskID, BookingID: state.BookingID, PID: state.PID,
+		ExpiryTime: state.ExpiryTime, LastHeartbeat: state.LastHeartbeat,
+		LastActivity: state.LastActivity, IdleTimeout: state.IdleTimeout, ReleaseReason: reason,
+	}
 }
 
 // Config represents the application configuration

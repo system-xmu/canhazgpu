@@ -209,7 +209,7 @@ func (ae *AllocationEngine) CancelBooking(ctx context.Context, ref string, actua
 			if err != nil || state.BookingID != booking.ID {
 				continue
 			}
-			if err := ae.recordUsage(ctx, gpuID, state, now); err != nil {
+			if err := ae.recordUsage(ctx, gpuID, state, now, "booking_cancelled"); err != nil {
 				fmt.Fprintf(os.Stderr, "Warning: failed to record usage history: %v\n", err)
 			}
 			if err := ae.client.SetGPUState(ctx, gpuID, &types.GPUState{
@@ -318,7 +318,7 @@ func (ae *AllocationEngine) activateBooking(ctx context.Context, booking *types.
 
 		// Preempt whoever holds the GPU now: the booking was made first
 		if state.User != "" && state.BookingID != booking.ID {
-			if err := ae.recordUsage(ctx, gpuID, state, now); err != nil {
+			if err := ae.recordUsage(ctx, gpuID, state, now, "booking_preempted"); err != nil {
 				fmt.Fprintf(os.Stderr, "Warning: failed to record usage history: %v\n", err)
 			}
 			fmt.Fprintf(os.Stderr, "Booking %s started: released %s reservation by %s on GPU %d\n",

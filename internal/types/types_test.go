@@ -69,6 +69,30 @@ func TestFlexibleTime_UnmarshalJSON(t *testing.T) {
 	}
 }
 
+func TestNewUsageRecordPreservesReservationDetails(t *testing.T) {
+	start := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	end := start.Add(2 * time.Hour)
+	state := &GPUState{
+		User: "display", ActualUser: "account", StartTime: FlexibleTime{Time: start},
+		Type: ReservationTypeRun, Note: "training", TaskID: "task-1234", BookingID: "booking-1234",
+		PID: 42, ExpiryTime: FlexibleTime{Time: end.Add(time.Hour)},
+		LastHeartbeat: FlexibleTime{Time: end.Add(-time.Minute)},
+		LastActivity:  FlexibleTime{Time: end.Add(-2 * time.Minute)}, IdleTimeout: 1800,
+	}
+
+	record := NewUsageRecord(1, state, end, "idle")
+	assert.Equal(t, "display", record.User)
+	assert.Equal(t, "account", record.ActualUser)
+	assert.Equal(t, 1, record.GPUID)
+	assert.Equal(t, 7200.0, record.Duration)
+	assert.Equal(t, "training", record.Note)
+	assert.Equal(t, "task-1234", record.TaskID)
+	assert.Equal(t, "booking-1234", record.BookingID)
+	assert.Equal(t, 42, record.PID)
+	assert.Equal(t, int64(1800), record.IdleTimeout)
+	assert.Equal(t, "idle", record.ReleaseReason)
+}
+
 func TestFlexibleTime_MarshalJSON(t *testing.T) {
 	ft := FlexibleTime{Time: time.Date(2022, 1, 1, 0, 0, 0, 0, time.UTC)}
 	data, err := json.Marshal(ft)

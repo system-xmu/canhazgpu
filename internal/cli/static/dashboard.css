@@ -228,6 +228,11 @@ thead th {
 .timeline-band:is(.booking, .remaining) { color: var(--user-color); border-color: var(--user-color); }
 .snapshot-marker { position: absolute; top: -2px; bottom: -2px; width: 2px; transform: translateX(-50%); background: var(--snapshot); pointer-events: none; }
 .segment-info { margin: 8px 12px 0; font-size: 12px; color: var(--muted); }
+.segment-info > strong { display: block; margin-bottom: 6px; color: var(--text); }
+.segment-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 5px 12px; }
+.segment-details > div { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px; }
+.segment-details dt { color: var(--muted); }
+.segment-details dd { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .host-details { padding: 7px 12px; }
 .host-details > summary { width: fit-content; color: var(--accent); font-size: 12px; }
 .gpu-detail-grid {
