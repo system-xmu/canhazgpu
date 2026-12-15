@@ -12,14 +12,12 @@ const statusInfo = {
 let hosts = [];
 let refreshInProgress = false;
 let reportRequest = 0;
-let hasLocalQueue = false;
 
 const search = element('search');
 const filter = element('status-filter');
 const hostCards = element('host-cards');
 const reportHost = element('report-host');
 const reports = element('reports');
-const queue = element('local-queue');
 const preferredTheme = window.matchMedia('(prefers-color-scheme: dark)');
 
 function make(tag, value, className) {
@@ -471,9 +469,7 @@ async function refresh() {
             return option;
         }));
         if (reporting.some(host => host.host === selected)) reportHost.value = selected;
-        hasLocalQueue = reporting.some(host => host.host === 'localhost');
-        queue.hidden = !hasLocalQueue;
-        if (hasLocalQueue && !element('queue-message').textContent) refreshQueue();
+        renderQueue(hosts);
         if (reports.open && selected !== reportHost.value) refreshReport();
         const timeline = hosts.find(host => host.timeline)?.timeline;
         if (timeline) {
@@ -622,26 +618,26 @@ async function refreshReport() {
     }
 }
 
-async function refreshQueue() {
-    if (!hasLocalQueue || document.hidden) return;
+function renderQueue(hostList) {
     const message = element('queue-message');
     const target = element('queue-table');
-    try {
-        const data = await getJSON('/api/queue');
-        if (!data.entries?.length) {
-            target.replaceChildren();
-            message.textContent = 'No reservations waiting.';
-            return;
-        }
-        message.textContent = data.total_waiting + ' waiting';
-        renderTable(target, ['User', 'Requested', 'Allocated', 'Waiting'], data.entries.map(entry => [
-            entry.user, entry.requested_ids?.join(', ') || entry.requested_count,
-            entry.allocated_gpus?.length || 0, duration(entry.wait_time_seconds || 0),
-        ]));
-    } catch (error) {
-        target.replaceChildren();
-        message.textContent = 'Queue unavailable · ' + error.message;
-    }
+    const waiting = hostList.flatMap(host => (host.queue?.entries || []).map(entry => ({host: host.host, entry})));
+    const unavailable = hostList.filter(host => host.timeline?.issues?.some(issue => issue.source === 'queue'));
+    message.textContent = waiting.length ? waiting.length + ' waiting across ' + new Set(waiting.map(item => item.host)).size + ' hosts' : 'No reservations waiting.';
+    if (unavailable.length) message.textContent += ' · Unavailable: ' + unavailable.map(host => host.host).join(', ');
+    renderTable(target, ['Host', 'User', 'Task', 'Requested GPUs', 'Allocated GPUs', 'Waiting', 'Note'], waiting.map(({host, entry}) => [
+        host, entry.user, entry.id?.slice(0, 8) || '—',
+        entry.requested_ids?.length ? entry.requested_ids.join(', ') : entry.requested_count + ' GPUs',
+        (entry.allocated_gpus?.length || 0) + '/' + (entry.requested_ids?.length || entry.requested_count) +
+            (entry.allocated_gpus?.length ? ' · GPU ' + entry.allocated_gpus.join(', ') : ''),
+        duration(entry.wait_time_seconds || 0), entry.note || '—',
+    ]));
+
+    const running = hostList.flatMap(host => (host.queue?.running || []).map(task => ({host: host.host, task})));
+    renderTable(element('running-table'), ['Host', 'User', 'Task', 'GPUs', 'Running', 'Note'], running.map(({host, task}) => [
+        host, task.user, task.task_id?.slice(0, 8) || '—', task.gpus?.join(', ') || '—',
+        task.start_time ? age(task.start_time, Date.now()) : '—', task.note || '—',
+    ]));
 }
 
 function setTheme(theme) {
@@ -671,7 +667,6 @@ document.addEventListener('visibilitychange', () => {
 setInterval(() => {
     if (!document.hidden) refresh();
 }, 30000);
-setInterval(refreshQueue, 5000);
 setInterval(() => {
     if (!document.hidden && reports.open) refreshReport();
 }, 300000);

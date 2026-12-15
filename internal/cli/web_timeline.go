@@ -51,6 +51,12 @@ type dashboardHost struct {
 	status   dashboardSource[[]gpu.GPUStatusInfo]
 	bookings dashboardSource[[]JSONBooking]
 	history  dashboardSource[[]types.UsageRecord]
+	queue    dashboardSource[dashboardQueue]
+}
+
+type dashboardQueue struct {
+	Entries []queueEntryJSON  `json:"entries"`
+	Running []gpu.RunningTask `json:"running"`
 }
 
 type dashboardIssue struct {
@@ -108,6 +114,7 @@ type hostStatusResponse struct {
 	Statuses []jsonGPUStatus    `json:"statuses,omitempty"`
 	Summary  *hostSummary       `json:"summary,omitempty"`
 	Error    string             `json:"error,omitempty"`
+	Queue    *dashboardQueue    `json:"queue,omitempty"`
 	Timeline *dashboardTimeline `json:"timeline,omitempty"`
 }
 
@@ -170,6 +177,7 @@ func (ws *webServer) collectDashboardHosts(ctx context.Context, window dashboard
 			if name == "localhost" {
 				host.status.data = ws.generateDemoStatus()
 			}
+			host.queue = dashboardSource[dashboardQueue]{data: ws.generateDemoQueueDashboard(), at: now}
 			continue
 		}
 		group.Go(func() {
@@ -210,9 +218,72 @@ func (ws *webServer) collectDashboardHosts(ctx context.Context, window dashboard
 				return result, err
 			})
 		})
+		group.Go(func() {
+			host.queue.collect(func() (dashboardQueue, error) {
+				if name == "localhost" {
+					if _, err := ws.client.CleanupStaleQueueEntries(ctx); err != nil {
+						fmt.Printf("Warning: Failed to cleanup stale queue entries: %v\n", err)
+					}
+					status, err := ws.engine.GetQueueStatus(ctx)
+					if err != nil {
+						return dashboardQueue{}, err
+					}
+					running, err := ws.engine.GetRunningTasks(ctx)
+					if err != nil {
+						return dashboardQueue{}, err
+					}
+					return dashboardQueueFromStatus(status, running), nil
+				}
+				return remoteDashboardQueue(ctx, name)
+			})
+		})
 	}
 	group.Wait()
 	return previous
+}
+
+func dashboardQueueFromStatus(status *types.QueueStatus, running []*gpu.RunningTask) dashboardQueue {
+	now := time.Now()
+	queue := dashboardQueue{Entries: make([]queueEntryJSON, 0, len(status.Entries)), Running: make([]gpu.RunningTask, 0, len(running))}
+	for _, entry := range status.Entries {
+		waitTime := now.Sub(entry.EnqueueTime.ToTime())
+		queue.Entries = append(queue.Entries, queueEntryJSON{
+			ID: entry.ID, User: entry.User, RequestedCount: entry.GetRequestedGPUCount(),
+			RequestedIDs: entry.RequestedIDs, AllocatedGPUs: entry.AllocatedGPUs,
+			AllocatedCount: len(entry.AllocatedGPUs), ReservationType: entry.ReservationType,
+			Note: entry.Note, WaitTime: utils.FormatDuration(waitTime), WaitTimeSeconds: waitTime.Seconds(),
+		})
+	}
+	for _, task := range running {
+		if task != nil {
+			queue.Running = append(queue.Running, *task)
+		}
+	}
+	return queue
+}
+
+func remoteDashboardQueue(ctx context.Context, host string) (dashboardQueue, error) {
+	stdout, stderr, err := utils.ExecuteRemoteCanHazGPU(ctx, host, []string{"queue", "--json"})
+	if err != nil {
+		return dashboardQueue{}, fmt.Errorf("queue query: %w: %s", err, strings.TrimSpace(stderr))
+	}
+	var response struct {
+		*types.QueueStatus
+		Running []*gpu.RunningTask `json:"running"`
+	}
+	response.QueueStatus = &types.QueueStatus{}
+	if err := json.Unmarshal([]byte(stdout), &response); err != nil {
+		return dashboardQueue{}, fmt.Errorf("decode queue: %w", err)
+	}
+	return dashboardQueueFromStatus(response.QueueStatus, response.Running), nil
+}
+
+func (ws *webServer) generateDemoQueueDashboard() dashboardQueue {
+	demo := ws.generateDemoQueue()
+	return dashboardQueue{Entries: demo.Entries, Running: []gpu.RunningTask{{
+		TaskID: "demo-running", User: "carol", Type: "run", GPUs: []int{0, 1},
+		StartTime: types.FlexibleTime{Time: time.Now().Add(-45 * time.Minute)}, Note: "Model training",
+	}}}
 }
 
 func remoteDashboardBookings(ctx context.Context, host string, window dashboardWindow) ([]JSONBooking, error) {
@@ -276,12 +347,16 @@ func (h dashboardHost) response(window dashboardWindow, collected time.Time) hos
 	timeline := &dashboardTimeline{
 		dashboardWindow: window, CollectedAt: collected, Bands: h.bands(window),
 	}
-	for _, issue := range []*dashboardIssue{h.status.issue("status"), h.bookings.issue("schedule"), h.history.issue("history")} {
+	for _, issue := range []*dashboardIssue{h.status.issue("status"), h.bookings.issue("schedule"), h.history.issue("history"), h.queue.issue("queue")} {
 		if issue != nil {
 			timeline.Issues = append(timeline.Issues, *issue)
 		}
 	}
 	result := hostStatusResponse{Host: h.name, Timeline: timeline}
+	if !h.queue.at.IsZero() {
+		queue := h.queue.data
+		result.Queue = &queue
+	}
 	if h.status.at.IsZero() {
 		if h.status.err != nil {
 			result.Error = webHostError(h.status.err)

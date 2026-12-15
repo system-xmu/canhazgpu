@@ -72,10 +72,12 @@
         </section>
 
         <div class="secondary">
-            <section class="panel auxiliary" id="local-queue" hidden>
-                <h2>Local reservation queue</h2>
-                <p id="queue-message" class="muted" role="status"></p>
+            <section class="panel auxiliary" id="task-queue">
+                <h2>Current task queue</h2>
+                <p id="queue-message" class="muted" role="status">Loading queue…</p>
                 <div id="queue-table" class="table-scroll"></div>
+                <h3>Running tasks</h3>
+                <div id="running-table" class="table-scroll"></div>
             </section>
             <details class="panel auxiliary" id="reports">
                 <summary>Reservation report</summary>
