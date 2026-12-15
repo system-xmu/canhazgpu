@@ -326,6 +326,36 @@ function gpuDetailSection(host, gpu, bands, now, openEntries, openProcesses) {
     return details;
 }
 
+function hostQueueSection(host) {
+    const section = make('section', undefined, 'host-queue');
+    const entries = host.queue?.entries || [];
+    const running = host.queue?.running || [];
+    section.append(make('h3', 'Queue · ' + entries.length + ' waiting'));
+    if (!host.queue) {
+        section.append(make('p', 'Queue data unavailable', 'muted'));
+    } else if (!entries.length) {
+        section.append(make('p', 'No tasks waiting.', 'muted'));
+    } else {
+        section.append(make('div', undefined, 'table-scroll'));
+        renderTable(section.lastElementChild, ['User', 'Task', 'Requested GPUs', 'Allocated', 'Waiting', 'Note'], entries.map(entry => [
+            entry.user, entry.id?.slice(0, 8) || '—',
+            entry.requested_ids?.length ? entry.requested_ids.join(', ') : entry.requested_count + ' GPUs',
+            (entry.allocated_gpus?.length || 0) + '/' + (entry.requested_ids?.length || entry.requested_count) +
+                (entry.allocated_gpus?.length ? ' · GPU ' + entry.allocated_gpus.join(', ') : ''),
+            duration(entry.wait_time_seconds || 0), entry.note || '—',
+        ]));
+    }
+    if (running.length) {
+        section.append(make('h3', 'Running tasks · ' + running.length));
+        section.append(make('div', undefined, 'table-scroll'));
+        renderTable(section.lastElementChild, ['User', 'Task', 'GPUs', 'Running', 'Note'], running.map(task => [
+            task.user, task.task_id?.slice(0, 8) || '—', task.gpus?.join(', ') || '—',
+            task.start_time ? age(task.start_time, Date.now()) : '—', task.note || '—',
+        ]));
+    }
+    return section;
+}
+
 function hostCard(host, cards, now, state) {
     const card = make('article', undefined, 'panel host-card');
     card.dataset.host = host.host;
@@ -349,6 +379,7 @@ function hostCard(host, cards, now, state) {
             freshness + ' · ' + issue.message, 'host-error'));
     }
     if (host.error && !issues.length) card.append(make('p', host.error, 'host-error'));
+    card.append(hostQueueSection(host));
     if (!cards.length) return card;
 
     const axis = make('div', undefined, 'timeline-axis');
@@ -469,7 +500,6 @@ async function refresh() {
             return option;
         }));
         if (reporting.some(host => host.host === selected)) reportHost.value = selected;
-        renderQueue(hosts);
         if (reports.open && selected !== reportHost.value) refreshReport();
         const timeline = hosts.find(host => host.timeline)?.timeline;
         if (timeline) {
@@ -616,28 +646,6 @@ async function refreshReport() {
     } catch (error) {
         if (request === reportRequest) message.textContent = 'Report unavailable · ' + error.message.split('\n')[0];
     }
-}
-
-function renderQueue(hostList) {
-    const message = element('queue-message');
-    const target = element('queue-table');
-    const waiting = hostList.flatMap(host => (host.queue?.entries || []).map(entry => ({host: host.host, entry})));
-    const unavailable = hostList.filter(host => host.timeline?.issues?.some(issue => issue.source === 'queue'));
-    message.textContent = waiting.length ? waiting.length + ' waiting across ' + new Set(waiting.map(item => item.host)).size + ' hosts' : 'No reservations waiting.';
-    if (unavailable.length) message.textContent += ' · Stale or unavailable: ' + unavailable.map(host => host.host).join(', ');
-    renderTable(target, ['Host', 'User', 'Task', 'Requested GPUs', 'Allocated GPUs', 'Waiting', 'Note'], waiting.map(({host, entry}) => [
-        host, entry.user, entry.id?.slice(0, 8) || '—',
-        entry.requested_ids?.length ? entry.requested_ids.join(', ') : entry.requested_count + ' GPUs',
-        (entry.allocated_gpus?.length || 0) + '/' + (entry.requested_ids?.length || entry.requested_count) +
-            (entry.allocated_gpus?.length ? ' · GPU ' + entry.allocated_gpus.join(', ') : ''),
-        duration(entry.wait_time_seconds || 0), entry.note || '—',
-    ]));
-
-    const running = hostList.flatMap(host => (host.queue?.running || []).map(task => ({host: host.host, task})));
-    renderTable(element('running-table'), ['Host', 'User', 'Task', 'GPUs', 'Running', 'Note'], running.map(({host, task}) => [
-        host, task.user, task.task_id?.slice(0, 8) || '—', task.gpus?.join(', ') || '—',
-        task.start_time ? age(task.start_time, Date.now()) : '—', task.note || '—',
-    ]));
 }
 
 function setTheme(theme) {

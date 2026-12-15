@@ -135,6 +135,10 @@ table { width: 100%; border-collapse: collapse; text-align: left; font-size: 13p
 }
 .host-heading h2 { font: 650 14px/1.4 var(--mono); overflow-wrap: anywhere; }
 .host-summary { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.host-queue { padding: 8px 12px 12px; border-bottom: 1px solid var(--line); }
+.host-queue h3 { margin: 0 0 6px; font-size: 12px; font-weight: 650; }
+.host-queue .table-scroll + h3 { margin-top: 10px; }
+.host-queue p { margin: 0; font-size: 12px; }
 th, td { padding: 9px 11px; vertical-align: top; border-bottom: 1px solid var(--line); }
 thead th {
     background: var(--inset);
