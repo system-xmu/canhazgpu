@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -180,36 +181,31 @@ func (ws *webServer) collectDashboardHosts(ctx context.Context, window dashboard
 			host.queue = dashboardSource[dashboardQueue]{data: ws.generateDemoQueueDashboard(), at: now}
 			continue
 		}
+		if name != "localhost" {
+			group.Go(func() { host.collectRemote(ctx, window) })
+			continue
+		}
 		group.Go(func() {
 			host.status.collect(func() ([]gpu.GPUStatusInfo, error) {
-				if name == "localhost" {
-					return getLocalStatus(ctx, ws.config)
-				}
-				return getRemoteStatus(ctx, name)
+				return getLocalStatus(ctx, ws.config)
 			})
 		})
 		group.Go(func() {
 			host.bookings.collect(func() ([]JSONBooking, error) {
-				if name == "localhost" {
-					bookings, err := ws.engine.ListBookings(ctx, window.Start, window.End)
-					var result []JSONBooking
-					for _, booking := range bookings {
-						result = append(result, JSONBooking{
-							ID: booking.ID, User: booking.User, GPUIDs: booking.GPUIDs,
-							Start: booking.StartTime.ToTime(), End: booking.EndTime.ToTime(),
-							Status: booking.Status, Note: booking.Note,
-						})
-					}
-					return result, err
+				bookings, err := ws.engine.ListBookings(ctx, window.Start, window.End)
+				var result []JSONBooking
+				for _, booking := range bookings {
+					result = append(result, JSONBooking{
+						ID: booking.ID, User: booking.User, GPUIDs: booking.GPUIDs,
+						Start: booking.StartTime.ToTime(), End: booking.EndTime.ToTime(),
+						Status: booking.Status, Note: booking.Note,
+					})
 				}
-				return remoteDashboardBookings(ctx, name, window)
+				return result, err
 			})
 		})
 		group.Go(func() {
 			host.history.collect(func() ([]types.UsageRecord, error) {
-				if name != "localhost" {
-					return remoteDashboardHistory(ctx, name, window.Start, window.End)
-				}
 				records, err := ws.client.GetUsageHistory(ctx, window.Start, now)
 				result := make([]types.UsageRecord, 0, len(records))
 				for _, record := range records {
@@ -220,26 +216,106 @@ func (ws *webServer) collectDashboardHosts(ctx context.Context, window dashboard
 		})
 		group.Go(func() {
 			host.queue.collect(func() (dashboardQueue, error) {
-				if name == "localhost" {
-					if _, err := ws.client.CleanupStaleQueueEntries(ctx); err != nil {
-						fmt.Printf("Warning: Failed to cleanup stale queue entries: %v\n", err)
-					}
-					status, err := ws.engine.GetQueueStatus(ctx)
-					if err != nil {
-						return dashboardQueue{}, err
-					}
-					running, err := ws.engine.GetRunningTasks(ctx)
-					if err != nil {
-						return dashboardQueue{}, err
-					}
-					return dashboardQueueFromStatus(status, running), nil
+				if _, err := ws.client.CleanupStaleQueueEntries(ctx); err != nil {
+					fmt.Printf("Warning: Failed to cleanup stale queue entries: %v\n", err)
 				}
-				return remoteDashboardQueue(ctx, name)
+				status, err := ws.engine.GetQueueStatus(ctx)
+				if err != nil {
+					return dashboardQueue{}, err
+				}
+				running, err := ws.engine.GetRunningTasks(ctx)
+				if err != nil {
+					return dashboardQueue{}, err
+				}
+				return dashboardQueueFromStatus(status, running), nil
 			})
 		})
 	}
 	group.Wait()
 	return previous
+}
+
+func (h *dashboardHost) collectRemote(ctx context.Context, window dashboardWindow) {
+	commands := []struct{ source, command string }{
+		{"status", "canhazgpu status --json"},
+		// The window spans two Shanghai calendar dates. The host may run in UTC.
+		{"schedule", "TZ=Asia/Shanghai canhazgpu schedule --json --date " + window.Start.Format(time.DateOnly) + " --days 2"},
+		// The lab uses a dedicated loopback Redis instance and indexes history by release time.
+		{"history", fmt.Sprintf("redis-cli --raw -h 127.0.0.1 -p 6380 -n 0 ZRANGEBYSCORE %susage_history_sorted %d %d",
+			types.RedisKeyPrefix, window.Start.Unix(), window.End.Unix())},
+		{"queue", "canhazgpu queue --json"},
+	}
+	var script strings.Builder
+	for _, command := range commands {
+		// JSON escapes the record separator. A closing marker lets us retain
+		// completed queries if the SSH connection drops during a later command.
+		fmt.Fprintf(&script, "printf '\\036%s\\n'\n(%s)\nprintf '\\036%%d\\n' \"$?\"\n", command.source, command.command)
+	}
+	stdout, stderr, err := utils.ExecuteRemoteCommand(ctx, h.name, script.String())
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	replies := parseDashboardReplies(stdout, stderr, err)
+	h.status.collect(func() ([]gpu.GPUStatusInfo, error) {
+		out, err := replies("status")
+		if err != nil {
+			return nil, err
+		}
+		return decodeRemoteStatus(out, func() string { return getRemoteGPUModel(ctx, h.name) })
+	})
+	h.bookings.collect(func() ([]JSONBooking, error) {
+		out, err := replies("schedule")
+		if err != nil {
+			return nil, err
+		}
+		return decodeDashboardBookings(out, window)
+	})
+	h.history.collect(func() ([]types.UsageRecord, error) {
+		out, err := replies("history")
+		if err != nil {
+			return nil, err
+		}
+		return decodeDashboardHistory(out)
+	})
+	h.queue.collect(func() (dashboardQueue, error) {
+		out, err := replies("queue")
+		if err != nil {
+			return dashboardQueue{}, err
+		}
+		return decodeDashboardQueue(out)
+	})
+}
+
+func parseDashboardReplies(stdout, stderr string, sshErr error) func(string) (string, error) {
+	type reply struct {
+		output string
+		code   int
+	}
+	replies := make(map[string]reply)
+	frames := strings.Split(stdout, "\x1e")
+	for i := 1; i+1 < len(frames); i += 2 {
+		source, output, hasHeader := strings.Cut(frames[i], "\n")
+		exitStatus, _, hasFooter := strings.Cut(frames[i+1], "\n")
+		code, err := strconv.Atoi(exitStatus)
+		if hasHeader && hasFooter && err == nil {
+			replies[source] = reply{output, code}
+		}
+	}
+	return func(source string) (string, error) {
+		result, ok := replies[source]
+		switch {
+		case ok && result.code == 0:
+			return result.output, nil
+		case ok:
+			return "", fmt.Errorf("%s query exited with status %d", source, result.code)
+		case sshErr != nil && strings.TrimSpace(stderr) != "":
+			return "", fmt.Errorf("SSH query: %w: %s", sshErr, strings.TrimSpace(stderr))
+		case sshErr != nil:
+			return "", fmt.Errorf("SSH query: %w", sshErr)
+		default:
+			return "", fmt.Errorf("missing %s reply from remote host", source)
+		}
+	}
 }
 
 func dashboardQueueFromStatus(status *types.QueueStatus, running []*gpu.RunningTask) dashboardQueue {
@@ -262,11 +338,7 @@ func dashboardQueueFromStatus(status *types.QueueStatus, running []*gpu.RunningT
 	return queue
 }
 
-func remoteDashboardQueue(ctx context.Context, host string) (dashboardQueue, error) {
-	stdout, stderr, err := utils.ExecuteRemoteCanHazGPU(ctx, host, []string{"queue", "--json"})
-	if err != nil {
-		return dashboardQueue{}, fmt.Errorf("queue query: %w: %s", err, strings.TrimSpace(stderr))
-	}
+func decodeDashboardQueue(stdout string) (dashboardQueue, error) {
 	var response struct {
 		*types.QueueStatus
 		Running []*gpu.RunningTask `json:"running"`
@@ -286,14 +358,7 @@ func (ws *webServer) generateDemoQueueDashboard() dashboardQueue {
 	}}}
 }
 
-func remoteDashboardBookings(ctx context.Context, host string, window dashboardWindow) ([]JSONBooking, error) {
-	// Node wall clocks can use UTC. Set TZ for this command and request both
-	// Shanghai calendar dates that intersect the 04:00-to-04:00 window.
-	command := "TZ=Asia/Shanghai canhazgpu schedule --json --date " + window.Start.Format(time.DateOnly) + " --days 2"
-	out, stderr, err := utils.ExecuteRemoteCommand(ctx, host, command)
-	if err != nil {
-		return nil, fmt.Errorf("schedule query: %w: %s", err, strings.TrimSpace(stderr))
-	}
+func decodeDashboardBookings(out string, window dashboardWindow) ([]JSONBooking, error) {
 	var response struct {
 		From time.Time         `json:"from"`
 		To   time.Time         `json:"to"`
@@ -319,15 +384,7 @@ func remoteDashboardBookings(ctx context.Context, host string, window dashboardW
 	return bookings, nil
 }
 
-func remoteDashboardHistory(ctx context.Context, host string, start, end time.Time) ([]types.UsageRecord, error) {
-	// The lab system installer uses this dedicated loopback Redis instance.
-	// History is indexed by release time, including reservations begun before start.
-	command := fmt.Sprintf("redis-cli --raw -h 127.0.0.1 -p 6380 -n 0 ZRANGEBYSCORE %susage_history_sorted %d %d",
-		types.RedisKeyPrefix, start.Unix(), end.Unix())
-	out, stderr, err := utils.ExecuteRemoteCommand(ctx, host, command)
-	if err != nil {
-		return nil, fmt.Errorf("history query: %w: %s", err, strings.TrimSpace(stderr))
-	}
+func decodeDashboardHistory(out string) ([]types.UsageRecord, error) {
 	// Each sorted-set member is a compact JSON record on one line.
 	var records []types.UsageRecord
 	for _, member := range strings.Split(strings.TrimSpace(out), "\n") {

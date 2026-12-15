@@ -12,6 +12,25 @@ import (
 	"github.com/russellb/canhazgpu/internal/types"
 )
 
+func TestDashboardRepliesKeepCompletedQueriesOnDisconnect(t *testing.T) {
+	out := "login message\n\x1estatus\n[]\n\x1e0\n" +
+		"\x1eschedule\n\x1e1\n\x1ehistory\n\x1e0\n\x1equeue\n{"
+	disconnect := errors.New("connection lost")
+	replies := parseDashboardReplies(out, "", disconnect)
+	if status, err := replies("status"); status != "[]\n" || err != nil {
+		t.Fatalf("completed GPU status was lost: %q, %v", status, err)
+	}
+	if _, err := replies("schedule"); err == nil || !strings.Contains(err.Error(), "status 1") {
+		t.Fatalf("expected schedule command failure, got %v", err)
+	}
+	if history, err := replies("history"); history != "" || err != nil {
+		t.Fatalf("empty history is a valid result: %q, %v", history, err)
+	}
+	if _, err := replies("queue"); !errors.Is(err, disconnect) {
+		t.Fatalf("expected disconnect for incomplete queue reply, got %v", err)
+	}
+}
+
 func TestTodayWindowAtFour(t *testing.T) {
 	boundary := time.Date(2026, 12, 11, 4, 0, 0, 0, dashboardZone)
 	before := todayWindow(boundary.Add(-time.Minute).UTC())

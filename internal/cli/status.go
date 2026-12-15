@@ -347,6 +347,10 @@ func getRemoteStatus(ctx context.Context, host string) ([]gpu.GPUStatusInfo, err
 		return nil, err
 	}
 
+	return decodeRemoteStatus(stdout, func() string { return getRemoteGPUModel(ctx, host) })
+}
+
+func decodeRemoteStatus(stdout string, fallbackModel func() string) ([]gpu.GPUStatusInfo, error) {
 	// Parse JSON output
 	var statuses []JSONGPUStatus
 	if err := json.Unmarshal([]byte(stdout), &statuses); err != nil {
@@ -370,7 +374,7 @@ func getRemoteStatus(ctx context.Context, host string) ([]gpu.GPUStatusInfo, err
 
 	// If GPU model is missing, try to get it directly via nvidia-smi or amd-smi
 	if needsGPUModel {
-		gpuModel := getRemoteGPUModel(ctx, host)
+		gpuModel := fallbackModel()
 		if gpuModel != "" {
 			// Apply the model to all GPUs (assumes homogeneous system)
 			for i := range result {
