@@ -261,7 +261,8 @@ function gpuRow(host, gpu, bands, selected) {
     const status = displayStatus(gpu);
     const summary = make('div', undefined, 'gpu-summary');
     const title = make('div', undefined, 'gpu-heading');
-    title.append(make('strong', 'GPU ' + gpu.gpu_id, 'gpu-id'), badge(status));
+    const gpuLabel = 'GPU ' + gpu.gpu_id + (gpu.gpu_model ? ' (' + gpu.gpu_model + ')' : '');
+    title.append(make('strong', gpuLabel, 'gpu-id'), badge(status));
     const facts = make('div', undefined, 'gpu-facts');
     const users = new Set([gpu.user, ...(gpu.unreserved_users || []), ...(gpu.foreign_users || [])].filter(Boolean));
     for (const user of users) {
