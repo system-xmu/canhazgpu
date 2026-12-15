@@ -624,7 +624,7 @@ function renderQueue(hostList) {
     const waiting = hostList.flatMap(host => (host.queue?.entries || []).map(entry => ({host: host.host, entry})));
     const unavailable = hostList.filter(host => host.timeline?.issues?.some(issue => issue.source === 'queue'));
     message.textContent = waiting.length ? waiting.length + ' waiting across ' + new Set(waiting.map(item => item.host)).size + ' hosts' : 'No reservations waiting.';
-    if (unavailable.length) message.textContent += ' · Unavailable: ' + unavailable.map(host => host.host).join(', ');
+    if (unavailable.length) message.textContent += ' · Stale or unavailable: ' + unavailable.map(host => host.host).join(', ');
     renderTable(target, ['Host', 'User', 'Task', 'Requested GPUs', 'Allocated GPUs', 'Waiting', 'Note'], waiting.map(({host, entry}) => [
         host, entry.user, entry.id?.slice(0, 8) || '—',
         entry.requested_ids?.length ? entry.requested_ids.join(', ') : entry.requested_count + ' GPUs',
