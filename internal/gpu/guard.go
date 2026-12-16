@@ -37,6 +37,8 @@ type GuardConfig struct {
 	MaxWarnings   int           // Warnings delivered before enforcement kicks in
 
 	Enforce         bool          // Terminate offenders once warnings are exhausted
+	EnforceUsers    []string      // Limit enforcement to these OS accounts (empty = all)
+	KillSignal      string        // First signal in the escalation ladder
 	KillGrace       time.Duration // Wait between escalation signals
 	MaxKillsPerHour int           // Circuit breaker for terminations
 	DryRun          bool          // Report terminations without sending signals
@@ -59,6 +61,7 @@ func DefaultGuardConfig() GuardConfig {
 		WarnInterval:    types.DefaultGuardWarnInterval,
 		MaxWarnings:     types.DefaultGuardMaxWarnings,
 		Enforce:         false,
+		KillSignal:      "SIGINT",
 		KillGrace:       types.DefaultGuardKillGrace,
 		MaxKillsPerHour: types.DefaultGuardMaxKillsPerHour,
 		ExcludeUsers:    []string{"root"},
@@ -170,6 +173,12 @@ func (g *Guard) reportStartup() {
 	mode := "warn only"
 	if g.settings.Enforce {
 		mode = fmt.Sprintf("warn, then terminate after %d warnings", g.settings.MaxWarnings)
+		if g.settings.MaxWarnings == 0 {
+			mode = "terminate with the first policy reminder"
+		}
+		if len(g.settings.EnforceUsers) > 0 {
+			mode += fmt.Sprintf(" for accounts %s", strings.Join(g.settings.EnforceUsers, ", "))
+		}
 		if g.settings.DryRun {
 			mode += " (dry run: no signals sent)"
 		}
@@ -239,11 +248,18 @@ func (g *Guard) RunOnce(ctx context.Context) (*GuardPass, error) {
 	}
 	sort.Strings(ids)
 
+	signalledPIDs := make(map[int]bool)
 	for _, id := range ids {
 		current := observed[id]
 
 		violation := mergeViolation(known[id], current, now)
-		g.act(ctx, violation, now, pass)
+		// A process using several GPUs needs one signal per scan and one
+		// termination entry in the hourly budget.
+		if !signalledPIDs[violation.PID] {
+			previousSignals := pass.Signalled
+			g.act(ctx, violation, now, pass)
+			signalledPIDs[violation.PID] = pass.Signalled > previousSignals
+		}
 
 		if err := g.client.SaveViolation(ctx, violation); err != nil {
 			fmt.Fprintf(g.output, "canhazgpu guard: failed to record violation on GPU %d: %v\n",
@@ -386,7 +402,7 @@ func (g *Guard) act(ctx context.Context, violation *types.Violation, now time.Ti
 		return
 	}
 
-	if violation.WarnCount < g.settings.MaxWarnings {
+	if violation.WarnCount < max(1, g.settings.MaxWarnings) {
 		if violation.WarnCount > 0 && now.Sub(violation.LastWarned.ToTime()) < g.settings.WarnInterval {
 			return
 		}
@@ -395,26 +411,25 @@ func (g *Guard) act(ctx context.Context, violation *types.Violation, now time.Ti
 		violation.LastWarned = types.FlexibleTime{Time: now}
 		g.deliverWarning(violation)
 		pass.Warned++
-		return
+		if g.settings.MaxWarnings > 0 {
+			return
+		}
 	}
 
-	if !g.settings.Enforce {
+	if !g.enforcesUser(violation.User) {
 		return
 	}
 
 	// The last warning also needs time to be acted on before signals start
-	if now.Sub(violation.LastWarned.ToTime()) < g.settings.WarnInterval {
+	if g.settings.MaxWarnings > 0 && now.Sub(violation.LastWarned.ToTime()) < g.settings.WarnInterval {
 		return
 	}
-	if !violation.LastSignal.ToTime().IsZero() && now.Sub(violation.LastSignal.ToTime()) < g.settings.KillGrace {
+	if len(violation.Signals) > 0 &&
+		(g.settings.DryRun || !strings.HasSuffix(violation.Signals[len(violation.Signals)-1], " (dry run)")) &&
+		now.Sub(violation.LastSignal.ToTime()) < g.settings.KillGrace {
 		return
 	}
-	if len(violation.Signals) >= len(escalationSignals) {
-		return
-	}
-
-	// An unidentified owner might be a system process - never terminate those
-	if violation.User == "" || violation.User == "unknown" {
+	if g.nextSignalIndex(violation) >= len(escalationSignals) {
 		return
 	}
 
@@ -423,12 +438,33 @@ func (g *Guard) act(ctx context.Context, violation *types.Violation, now time.Ti
 	}
 }
 
+func (g *Guard) enforcesUser(username string) bool {
+	return g.settings.Enforce && username != "" && username != "unknown" &&
+		(len(g.settings.EnforceUsers) == 0 || contains(g.settings.EnforceUsers, username))
+}
+
+// nextSignalIndex resumes escalation from real signals. A dry run also advances
+// through simulated signals, while a later live run starts with real enforcement.
+func (g *Guard) nextSignalIndex(violation *types.Violation) int {
+	next := 0
+	for index, step := range escalationSignals {
+		if step.name == g.settings.KillSignal {
+			next = max(next, index)
+		}
+		if contains(violation.Signals, step.name) ||
+			(g.settings.DryRun && contains(violation.Signals, step.name+" (dry run)")) {
+			next = max(next, index+1)
+		}
+	}
+	return next
+}
+
 func (g *Guard) deliverWarning(violation *types.Violation) {
 	delivered := g.notifier.Notify(violation, g.warningMessage(violation))
 
 	if len(delivered) == 0 {
 		fmt.Fprintf(g.output, "canhazgpu guard: %s (warning %d/%d, nobody could be reached)\n",
-			violation.Describe(), violation.WarnCount, g.settings.MaxWarnings)
+			violation.Describe(), violation.WarnCount, max(1, g.settings.MaxWarnings))
 	}
 
 	holderAccount := violation.HolderAccount
@@ -447,7 +483,9 @@ func (g *Guard) deliverWarning(violation *types.Violation) {
 // terminate sends the next signal in the escalation ladder. It reports whether a
 // signal was actually sent.
 func (g *Guard) terminate(ctx context.Context, violation *types.Violation, now time.Time) bool {
-	step := escalationSignals[len(violation.Signals)]
+	step := escalationSignals[g.nextSignalIndex(violation)]
+	alreadySignalled := contains(violation.Signals, "SIGINT") ||
+		contains(violation.Signals, "SIGTERM") || contains(violation.Signals, "SIGKILL")
 
 	// Circuit breaker: a storm of terminations is more likely a bug in the
 	// guard than a room full of policy violations
@@ -456,7 +494,7 @@ func (g *Guard) terminate(ctx context.Context, violation *types.Violation, now t
 		fmt.Fprintf(g.output, "canhazgpu guard: cannot check the termination rate, skipping: %v\n", err)
 		return false
 	}
-	if g.settings.MaxKillsPerHour > 0 && kills >= g.settings.MaxKillsPerHour {
+	if !alreadySignalled && g.settings.MaxKillsPerHour > 0 && kills >= g.settings.MaxKillsPerHour {
 		fmt.Fprintf(g.output,
 			"canhazgpu guard: termination limit reached (%d in the last hour), only warning about %s\n",
 			kills, violation.Describe())
@@ -471,8 +509,37 @@ func (g *Guard) terminate(ctx context.Context, violation *types.Violation, now t
 		return false
 	}
 
-	if err := syscall.Kill(violation.PID, step.signal); err != nil {
-		if err == syscall.ESRCH {
+	// Pin the process handle before checking its owner and reservation again.
+	// On Linux, os.Process uses a pidfd when the kernel supports it.
+	if violation.PID <= 1 {
+		return false
+	}
+	process, err := os.FindProcess(violation.PID)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = process.Release() }()
+	owner, err := getProcessOwner(violation.PID)
+	if err != nil || owner != violation.User {
+		fmt.Fprintf(g.output, "canhazgpu guard: cannot verify owner of PID %d, skipping termination\n", violation.PID)
+		return false
+	}
+	// Existing violations may have exhausted their warnings before this guard
+	// version was installed. Deliver the current policy while stderr is open.
+	g.notifier.Notify(violation, fmt.Sprintf(
+		"[canhazgpu] Enforcement starts with %s in this scan for %s.\n%s",
+		step.name, violation.Describe(), guardPolicyReminder))
+	state, err := g.client.GetGPUState(ctx, violation.GPUID)
+	if err != nil {
+		fmt.Fprintf(g.output, "canhazgpu guard: cannot recheck reservation, skipping termination: %v\n", err)
+		return false
+	}
+	if kind, _ := classifyProcess(state, types.GPUProcessInfo{User: owner}); kind == "" {
+		return false
+	}
+
+	if err := process.Signal(step.signal); err != nil {
+		if err == os.ErrProcessDone || err == syscall.ESRCH {
 			// Already gone; the next scan will resolve the violation
 			return false
 		}
@@ -491,13 +558,12 @@ func (g *Guard) terminate(ctx context.Context, violation *types.Violation, now t
 		step.name, violation.PID, violation.Describe())
 
 	g.notifier.Notify(violation, fmt.Sprintf(
-		"[canhazgpu] %s was sent to PID %d on GPU %d: it kept using the GPU after %d warnings.\n"+
-			"Reserve GPUs with 'canhazgpu run' or 'canhazgpu reserve' before starting a job.",
-		step.name, violation.PID, violation.GPUID, violation.WarnCount))
+		"[canhazgpu] %s was sent to PID %d on GPU %d for GPU usage without a matching reservation.\n%s",
+		step.name, violation.PID, violation.GPUID, guardPolicyReminder))
 
 	// Only the first signal counts against the hourly limit, so escalating to
 	// SIGKILL on the same process does not eat the budget
-	if len(violation.Signals) == 1 {
+	if !alreadySignalled {
 		if err := g.client.RecordGuardKill(ctx, now, violation.Describe()); err != nil {
 			fmt.Fprintf(g.output, "canhazgpu guard: failed to record the termination: %v\n", err)
 		}
@@ -505,6 +571,18 @@ func (g *Guard) terminate(ctx context.Context, violation *types.Violation, now t
 
 	return true
 }
+
+const guardPolicyReminder = `GPU policy from share/canhazgpu/AGENTS.md
+  "On this shared GPU host, every GPU workload must reserve GPUs through canhazgpu. Do not start an unreserved GPU process directly."
+Read the installed policy at /usr/local/share/canhazgpu/AGENTS.md.
+For a single command, reserve and run with a realistic runtime limit and note.
+  chg run --gpus 1 --timeout <duration> --note <note> -- <command>
+For an interactive session with multiple commands, reserve GPUs and set the returned CUDA_VISIBLE_DEVICES value.
+  chg reserve --gpus 1 --duration 2h
+  export CUDA_VISIBLE_DEVICES=<returned GPU IDs>
+Release the interactive reservation when finished.
+  chg release
+If GPUs cannot be reserved, wait in the queue or report the reason and available next steps.`
 
 // resolveViolation closes a violation that is no longer observed and files it in
 // the history
@@ -554,18 +632,22 @@ func (g *Guard) warningMessage(violation *types.Violation) string {
 			violation.GPUID, violation.PID, violation.MemoryMB)
 	}
 
-	fmt.Fprintf(&builder, "\nWarning %d of %d.", violation.WarnCount, g.settings.MaxWarnings)
+	if g.settings.MaxWarnings > 0 {
+		fmt.Fprintf(&builder, "\nWarning %d of %d.", violation.WarnCount, g.settings.MaxWarnings)
+	}
 
-	if g.settings.Enforce {
+	if g.enforcesUser(violation.User) {
 		if g.settings.DryRun {
 			builder.WriteString(" Termination is being simulated, no signal will be sent.")
+		} else if g.settings.MaxWarnings == 0 {
+			fmt.Fprintf(&builder, " Enforcement starts with %s in this scan.", g.settings.KillSignal)
 		} else {
 			fmt.Fprintf(&builder, " After the last warning the process is terminated (%s later).",
 				utils.FormatDurationShort(g.settings.WarnInterval))
 		}
 	}
 
-	return builder.String()
+	return builder.String() + "\n" + guardPolicyReminder
 }
 
 // processOwner returns the account owning a process, or "unknown" when it could

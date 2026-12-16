@@ -3,8 +3,10 @@ package gpu
 import (
 	"context"
 	"io"
+	"os"
 	"os/exec"
 	"os/user"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,10 +19,14 @@ import (
 type fakeNotifier struct {
 	messages      []string
 	notifiedUsers []string
+	onNotify      func()
 }
 
 func (f *fakeNotifier) Notify(violation *types.Violation, message string) []string {
 	f.messages = append(f.messages, message)
+	if f.onNotify != nil {
+		f.onNotify()
+	}
 	return []string{"fake"}
 }
 
@@ -485,4 +491,239 @@ func TestGuardNeverTerminatesUnknownOwners(t *testing.T) {
 	require.Len(t, pass.Violations, 1)
 	assert.Equal(t, "unknown", pass.Violations[0].User)
 	assert.Empty(t, pass.Violations[0].Signals)
+}
+
+func TestGuardPolicyReminderMatchesAgentInstructions(t *testing.T) {
+	policy, err := os.ReadFile("../../share/canhazgpu/AGENTS.md")
+	require.NoError(t, err)
+	paragraphs := strings.Split(string(policy), "\n\n")
+	require.GreaterOrEqual(t, len(paragraphs), 2)
+	assert.Contains(t, guardPolicyReminder, strings.Join(strings.Fields(paragraphs[1]), " "))
+	assert.Contains(t, guardPolicyReminder, "/usr/local/share/canhazgpu/AGENTS.md")
+}
+
+func TestGuardNextSignalIndex(t *testing.T) {
+	tests := []struct {
+		name    string
+		first   string
+		signals []string
+		dryRun  bool
+		want    int
+	}{
+		{name: "legacy defaults", want: 0},
+		{name: "start at SIGTERM", first: "SIGTERM", want: 1},
+		{name: "start at SIGKILL", first: "SIGKILL", want: 2},
+		{name: "continue legacy escalation", signals: []string{"SIGINT"}, want: 1},
+		{name: "continue from SIGTERM", signals: []string{"SIGTERM"}, want: 2},
+		{name: "SIGKILL completes escalation", signals: []string{"SIGKILL"}, want: 3},
+		{name: "live run ignores simulated signals", signals: []string{"SIGINT (dry run)", "SIGTERM (dry run)", "SIGKILL (dry run)"}, want: 0},
+		{name: "dry run advances simulated signals", signals: []string{"SIGINT (dry run)"}, dryRun: true, want: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			guard := &Guard{settings: GuardConfig{KillSignal: tt.first, DryRun: tt.dryRun}}
+			assert.Equal(t, tt.want, guard.nextSignalIndex(&types.Violation{Signals: tt.signals}))
+		})
+	}
+}
+
+func TestGuardScopedEnforcement(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping integration test in short mode")
+	}
+	account, err := user.Current()
+	require.NoError(t, err)
+
+	tests := []struct {
+		name          string
+		owner         string
+		reservation   *types.GPUState
+		exclude       bool
+		dryRun        bool
+		rateLimited   bool
+		reserveOnWarn bool
+		warnOnly      bool
+		useGrace      bool
+		priorWarnings int
+		wantKilled    bool
+		wantWarned    int
+		wantDryRun    bool
+	}{
+		{name: "unreserved targeted account", wantKilled: true, wantWarned: 1},
+		{name: "existing warning history", priorWarnings: 3, wantKilled: true},
+		{name: "foreign targeted account", reservation: &types.GPUState{User: "alice", ActualUser: "alice"}, wantKilled: true, wantWarned: 1},
+		{name: "own run reservation", reservation: &types.GPUState{User: "Custom Display Name", ActualUser: account.Username, Type: types.ReservationTypeRun}},
+		{name: "own manual reservation", reservation: &types.GPUState{User: account.Username, Type: types.ReservationTypeManual}},
+		{name: "other account receives reminders", owner: "other-account", wantWarned: 1},
+		{name: "excluded account", exclude: true},
+		{name: "unknown account", owner: "unknown", wantWarned: 1},
+		{name: "enforcement disabled", warnOnly: true, wantWarned: 1},
+		{name: "configured grace and confirmations", useGrace: true},
+		{name: "dry run", dryRun: true, wantWarned: 1, wantDryRun: true},
+		{name: "hourly termination limit", rateLimited: true, wantWarned: 1},
+		{name: "reservation created during warning", reserveOnWarn: true, wantWarned: 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			victim := exec.Command("sleep", "300")
+			require.NoError(t, victim.Start())
+			exited := make(chan error, 1)
+			go func() { exited <- victim.Wait() }()
+			t.Cleanup(func() {
+				_ = victim.Process.Kill()
+			})
+
+			settings := DefaultGuardConfig()
+			settings.Enforce = !tt.warnOnly
+			settings.EnforceUsers = []string{account.Username}
+			settings.GracePeriod = 0
+			settings.Confirmations = 1
+			settings.MaxWarnings = 0
+			settings.KillSignal = "SIGKILL"
+			if tt.useGrace {
+				settings.GracePeriod = time.Minute
+				settings.Confirmations = 2
+			}
+			settings.ExcludeUsers = nil
+			settings.DryRun = tt.dryRun
+			if tt.exclude {
+				settings.ExcludeUsers = []string{account.Username}
+			}
+			guard, notifier, setUsage, ctx := setupGuard(t, 1, settings)
+			if tt.reservation != nil {
+				require.NoError(t, guard.client.SetGPUState(ctx, 0, tt.reservation))
+			}
+			if tt.rateLimited {
+				guard.settings.MaxKillsPerHour = 1
+				require.NoError(t, guard.client.RecordGuardKill(ctx, time.Now(), "previous termination"))
+			}
+			if tt.reserveOnWarn {
+				notifier.onNotify = func() {
+					require.NoError(t, guard.client.SetGPUState(ctx, 0, &types.GPUState{
+						User: account.Username, ActualUser: account.Username, Type: types.ReservationTypeManual,
+					}))
+				}
+			}
+			owner := tt.owner
+			if owner == "" {
+				owner = account.Username
+			}
+			setUsage(map[int]*types.GPUUsage{0: busyGPU(0, victim.Process.Pid, owner, 8452)})
+			if tt.priorWarnings > 0 {
+				require.NoError(t, guard.client.SaveViolation(ctx, &types.Violation{
+					GPUID: 0, PID: victim.Process.Pid, User: owner,
+					Kind: types.ViolationKindUnreserved, WarnCount: tt.priorWarnings,
+					FirstSeen: types.FlexibleTime{Time: time.Now().Add(-time.Hour)},
+					LastSeen:  types.FlexibleTime{Time: time.Now()},
+				}))
+			}
+
+			// Enforcement uses the configured grace, confirmations and warnings.
+			pass, err := guard.RunOnce(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantWarned, pass.Warned)
+			if tt.wantKilled {
+				require.Equal(t, 1, pass.Signalled)
+				require.Len(t, pass.Violations, 1)
+				assert.Equal(t, []string{"SIGKILL"}, pass.Violations[0].Signals)
+				select {
+				case exitErr := <-exited:
+					require.Error(t, exitErr)
+					assert.Contains(t, exitErr.Error(), "killed")
+				case <-time.After(5 * time.Second):
+					t.Fatal("targeted violation survived immediate enforcement")
+				}
+				kills, err := guard.client.CountGuardKillsSince(ctx, time.Now().Add(-time.Hour))
+				require.NoError(t, err)
+				assert.Equal(t, 1, kills)
+				assert.Contains(t, notifier.messages[0], "Enforcement starts with SIGKILL in this scan")
+				assert.Contains(t, notifier.messages[0], guardPolicyReminder)
+				assert.Contains(t, notifier.messages[len(notifier.messages)-1], "SIGKILL was sent")
+				if tt.reservation != nil {
+					assert.Equal(t, []string{"alice"}, notifier.notifiedUsers)
+				}
+				return
+			}
+
+			assert.Zero(t, pass.Signalled)
+			assert.True(t, isProcessAlive(victim.Process.Pid))
+			if tt.wantDryRun {
+				require.Len(t, pass.Violations, 1)
+				assert.Equal(t, []string{"SIGKILL (dry run)"}, pass.Violations[0].Signals)
+				assert.Contains(t, notifier.messages[0], "Termination is being simulated")
+				_, err := guard.RunOnce(ctx)
+				require.NoError(t, err)
+				assert.Len(t, notifier.messages, 1, "dry run should report a violation once")
+
+				// Persisted dry-run history must allow the later live policy to act.
+				guard.settings.DryRun = false
+				pass, err = guard.RunOnce(ctx)
+				require.NoError(t, err)
+				assert.Equal(t, 1, pass.Signalled)
+				kills, err := guard.client.CountGuardKillsSince(ctx, time.Now().Add(-time.Hour))
+				require.NoError(t, err)
+				assert.Equal(t, 1, kills)
+			}
+		})
+	}
+}
+
+func TestGuardEnforcementRechecksProcessOwner(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping integration test in short mode")
+	}
+	victim := exec.Command("sleep", "300")
+	require.NoError(t, victim.Start())
+	t.Cleanup(func() {
+		_ = victim.Process.Kill()
+		_ = victim.Wait()
+	})
+	settings := DefaultGuardConfig()
+	settings.Enforce = true
+	settings.EnforceUsers = []string{"different-account"}
+	settings.GracePeriod = 0
+	settings.Confirmations = 1
+	settings.MaxWarnings = 0
+	settings.KillSignal = "SIGKILL"
+	guard, _, setUsage, ctx := setupGuard(t, 1, settings)
+	setUsage(map[int]*types.GPUUsage{0: busyGPU(0, victim.Process.Pid, "different-account", 8452)})
+	pass, err := guard.RunOnce(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, pass.Signalled)
+	assert.True(t, isProcessAlive(victim.Process.Pid))
+}
+
+func TestGuardEnforcementCountsMultiGPUProcessOnce(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping integration test in short mode")
+	}
+	account, err := user.Current()
+	require.NoError(t, err)
+	victim := exec.Command("sleep", "300")
+	require.NoError(t, victim.Start())
+	t.Cleanup(func() {
+		_ = victim.Process.Kill()
+		_ = victim.Wait()
+	})
+	settings := DefaultGuardConfig()
+	settings.Enforce = true
+	settings.EnforceUsers = []string{account.Username}
+	settings.GracePeriod = 0
+	settings.Confirmations = 1
+	settings.MaxWarnings = 0
+	settings.KillSignal = "SIGKILL"
+	settings.ExcludeUsers = nil
+	guard, _, setUsage, ctx := setupGuard(t, 2, settings)
+	setUsage(map[int]*types.GPUUsage{
+		0: busyGPU(0, victim.Process.Pid, account.Username, 8452),
+		1: busyGPU(1, victim.Process.Pid, account.Username, 8452),
+	})
+	pass, err := guard.RunOnce(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, pass.Signalled)
+	assert.Equal(t, 1, pass.Warned)
+	kills, err := guard.client.CountGuardKillsSince(ctx, time.Now().Add(-time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, 1, kills)
 }

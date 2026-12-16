@@ -119,7 +119,9 @@ _canhazgpu_guard() {
     '--warn-interval=[interval between warnings]:duration:' \
     '--max-warnings=[warnings before enforcement]:count:' \
     '--enforce[terminate offending processes]' \
+    '--enforce-users=[limit enforcement to comma-separated OS accounts]:users:' \
     '--dry-run[report enforcement without signals]' \
+    '--kill-signal=[first escalation signal]:signal:(SIGINT SIGTERM SIGKILL)' \
     '--kill-grace=[grace between termination signals]:duration:' \
     '--max-kills-per-hour=[maximum terminations per hour]:count:' \
     '--exclude-users=[comma-separated excluded users]:users:' \

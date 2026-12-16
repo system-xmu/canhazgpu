@@ -24,6 +24,8 @@ guard:
   warn-interval: "5m"
   max-warnings: 3
   enforce: false
+  enforce-users: []
+  kill-signal: "SIGINT"
   channels: ["process", "tty", "log"]
   log-file: "/var/log/canhazgpu-guard.log"
   exclude-users: ["root"]

@@ -29,6 +29,11 @@ running the job, and to any terminal that user has open. Warnings repeat on an
 interval, and with --enforce the process is terminated once the warnings are
 exhausted (SIGINT, then SIGTERM, then SIGKILL).
 
+Use --enforce-users alice,bob to limit enforcement to those OS accounts.
+Configure the existing grace, confirmations and warning settings to control
+when enforcement starts. --max-warnings 0 delivers a policy reminder and starts
+enforcement in the same scan. --kill-signal selects the first escalation signal.
+
 The guard is the only long running part of canhazgpu, so it also performs the
 housekeeping other commands trigger on demand: scheduled bookings are activated
 when their window starts, and expired, stale or idle reservations are released.
@@ -60,6 +65,8 @@ Example usage:
   canhazgpu guard --once                            # single scan, for cron
   canhazgpu guard --enforce --dry-run               # show what would be killed
   canhazgpu guard --enforce                         # warn, then terminate
+  canhazgpu guard --enforce --enforce-users alice,bob
+  canhazgpu guard --enforce --enforce-users alice --grace 0 --confirmations 1 --max-warnings 0 --kill-signal SIGKILL
   canhazgpu guard --enforce --max-warnings 5 --warn-interval 2m
   canhazgpu guard --exclude-users root,jenkins --channels process,tty,log`,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -77,9 +84,11 @@ func init() {
 	guardCmd.Flags().Int("confirmations", defaults.Confirmations, "Consecutive scans required before acting")
 	guardCmd.Flags().String("warn-interval", utils.FormatDurationShort(defaults.WarnInterval),
 		"Time between repeated warnings")
-	guardCmd.Flags().Int("max-warnings", defaults.MaxWarnings, "Warnings delivered before enforcement starts")
+	guardCmd.Flags().Int("max-warnings", defaults.MaxWarnings, "Warnings delivered before enforcement starts (0 starts enforcement with the first reminder)")
 	guardCmd.Flags().Bool("enforce", false, "Terminate offending processes once warnings are exhausted")
-	guardCmd.Flags().Bool("dry-run", false, "With --enforce, report terminations without sending signals")
+	guardCmd.Flags().StringSlice("enforce-users", nil, "Limit --enforce to these OS accounts (empty = all accounts)")
+	guardCmd.Flags().String("kill-signal", defaults.KillSignal, "First enforcement signal: SIGINT, SIGTERM, SIGKILL")
+	guardCmd.Flags().Bool("dry-run", false, "Report terminations without sending signals")
 	guardCmd.Flags().String("kill-grace", utils.FormatDurationShort(defaults.KillGrace),
 		"Wait between SIGINT, SIGTERM and SIGKILL")
 	guardCmd.Flags().Int("max-kills-per-hour", defaults.MaxKillsPerHour,
@@ -181,11 +190,20 @@ func guardSettingsFromConfig() (gpu.GuardConfig, error) {
 		settings.Confirmations = 1
 	}
 	settings.MaxWarnings = viper.GetInt("guard.max-warnings")
-	if settings.MaxWarnings < 1 {
+	if settings.MaxWarnings < 0 {
 		settings.MaxWarnings = 1
 	}
 
 	settings.Enforce = viper.GetBool("guard.enforce")
+	settings.EnforceUsers = viper.GetStringSlice("guard.enforce-users")
+	if value := strings.TrimSpace(viper.GetString("guard.kill-signal")); value != "" {
+		settings.KillSignal = strings.ToUpper(value)
+	}
+	switch settings.KillSignal {
+	case "SIGINT", "SIGTERM", "SIGKILL":
+	default:
+		return settings, fmt.Errorf("invalid kill-signal %q: use SIGINT, SIGTERM or SIGKILL", settings.KillSignal)
+	}
 	settings.DryRun = viper.GetBool("guard.dry-run")
 	settings.MaxKillsPerHour = viper.GetInt("guard.max-kills-per-hour")
 	settings.ExcludeUsers = viper.GetStringSlice("guard.exclude-users")

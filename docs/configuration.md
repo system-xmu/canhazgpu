@@ -46,6 +46,8 @@ guard:
   warn-interval: "5m"
   max-warnings: 3
   enforce: false            # Terminate offenders once warnings are exhausted
+  enforce-users: []         # Limit enforcement to these OS accounts (empty = all)
+  kill-signal: "SIGINT"     # First escalation signal, also accepts SIGTERM or SIGKILL
   kill-grace: "30s"
   max-kills-per-hour: 3
   channels: ["process", "tty", "log"]

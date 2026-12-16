@@ -83,9 +83,60 @@ canhazgpu guard --enforce --dry-run   # show what would be killed, send nothing
 canhazgpu guard --enforce             # for real
 ```
 
+### Immediate termination for selected accounts
+
+Use `--enforce-users` to restrict the existing `--enforce` policy to selected
+Linux accounts. The guard uses its grace period, confirmations, warnings,
+escalation, notification channels, and violation history for these accounts.
+The guard delivers a usage reminder before attempting termination. The reminder
+quotes the policy in `share/canhazgpu/AGENTS.md`, points to the installed
+`/usr/local/share/canhazgpu/AGENTS.md`, and includes `chg run`, `chg reserve`,
+`CUDA_VISIBLE_DEVICES`, and `chg release` instructions.
+
+```bash
+canhazgpu guard --enforce --enforce-users alice,bob --dry-run
+canhazgpu guard --enforce --enforce-users alice,bob
+```
+
+An empty `--enforce-users` list applies enforcement to all accounts covered by
+the guard. Setting `--enforce` enables termination. Other accounts receive
+warnings according to the guard's warning settings. Processes are allowed on
+GPUs covered by their owner's reservations, including both `run` and manual
+`reserve` reservations.
+
+For immediate termination, set `--grace 0 --confirmations 1 --max-warnings 0`
+and select `--kill-signal SIGKILL`. A zero warning count sends a policy reminder
+and starts enforcement in the same scan. `--kill-signal` selects the starting
+point in the existing SIGINT → SIGTERM → SIGKILL escalation ladder. Timing and
+warning settings apply to every monitored account.
+
+Allow lists, memory thresholds, unknown-owner protection, and
+`--max-kills-per-hour` still apply. The default hourly limit is 3. Set the
+limit to `0` to allow unlimited terminations. The guard rechecks the process
+owner and reservation immediately before sending a signal.
+
+Warnings use the configured notification channels. Jobs with stderr redirected
+to a file or pipe receive reminders through their owner's available terminals
+and the guard log. An account with no open terminal can read the guard log
+and `canhazgpu violations --history` for details.
+
+To configure the existing systemd guard, set the account list in
+`/etc/canhazgpu/config.yaml` and restart `canhazgpu-guard.service`.
+
+```yaml
+guard:
+  enforce: true
+  enforce-users: ["alice", "bob"]
+  grace: "0s"
+  confirmations: 1
+  max-warnings: 0
+  kill-signal: "SIGKILL"
+  channels: ["process", "tty", "log"]
+```
+
 Safety rails:
 
-- **Escalation ladder**: SIGINT → SIGTERM → SIGKILL, `--kill-grace` apart, so a job gets the chance to shut down cleanly
+- **Escalation ladder**: `--enforce` uses SIGINT → SIGTERM → SIGKILL, `--kill-grace` apart. `--kill-signal` selects the first signal in the ladder.
 - **Circuit breaker**: at most `--max-kills-per-hour` terminations (default 3); beyond that the guard only warns, since a storm of kills is more likely a bug than a room full of offenders
 - **Unknown owners are never terminated**: if the process owner cannot be determined it might be a system process
 - **Allow lists**: `--exclude-users` (default `root`) and `--exclude-commands` (default `Xorg,nvidia-smi,amd-smi,dcgm-exporter,nvidia-persistenced`)
@@ -173,6 +224,8 @@ guard:
   warn-interval: "5m"
   max-warnings: 3
   enforce: false
+  enforce-users: []
+  kill-signal: "SIGINT"
   kill-grace: "30s"
   max-kills-per-hour: 3
   channels: ["process", "tty", "log"]
