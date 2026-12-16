@@ -8,6 +8,8 @@ import (
 
 // GPUState represents the state of a GPU in Redis
 type GPUState struct {
+	RuntimeSeconds int64        `json:"runtime_seconds,omitempty"`
+	EnqueuedMS     int64        `json:"enqueued_ms,omitempty"`
 	User           string       `json:"user,omitempty"`        // Display name (custom user if provided, otherwise OS user)
 	ActualUser     string       `json:"actual_user,omitempty"` // Actual OS account name
 	StartTime      FlexibleTime `json:"start_time,omitempty"`
@@ -111,6 +113,8 @@ type GPUProcessInfo struct {
 
 // AllocationRequest represents a request to allocate GPUs
 type AllocationRequest struct {
+	RuntimeSeconds  int64  `json:"runtime_seconds,omitempty"`
+	EnqueuedMS      int64  `json:"enqueued_ms,omitempty"`
 	GPUCount        int    // Number of GPUs to allocate (ignored if GPUIDs is specified)
 	GPUIDs          []int  // Specific GPU IDs to allocate (mutually exclusive with GPUCount)
 	User            string // Display name (custom user if --user flag provided)
@@ -184,6 +188,9 @@ type AllocationResult struct {
 
 // UsageRecord represents a historical GPU usage record
 type UsageRecord struct {
+	RuntimeSeconds  int64        `json:"runtime_seconds,omitempty"`
+	EnqueuedMS      int64        `json:"enqueued_ms,omitempty"`
+	TaskID          string       `json:"task_id,omitempty"`
 	User            string       `json:"user"`
 	GPUID           int          `json:"gpu_id"`
 	StartTime       FlexibleTime `json:"start_time"`
@@ -208,6 +215,9 @@ type Config struct {
 
 // QueueEntry represents a request waiting in the queue for GPUs
 type QueueEntry struct {
+	RuntimeSeconds  int64         `json:"runtime_seconds,omitempty"`
+	PolicyAware     bool          `json:"policy_aware,omitempty"`
+	Class           string        `json:"class,omitempty"`
 	ID              string        `json:"id"`
 	User            string        `json:"user"`
 	ActualUser      string        `json:"actual_user"`
@@ -365,6 +375,7 @@ func (v *Violation) Describe() string {
 
 // QueueStatus represents the current queue status for display
 type QueueStatus struct {
+	Policy             string        `json:"policy"`
 	Entries            []*QueueEntry `json:"entries"`
 	TotalWaiting       int           `json:"total_waiting"`
 	TotalGPUsRequested int           `json:"total_gpus_requested"`

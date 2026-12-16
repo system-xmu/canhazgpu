@@ -797,6 +797,8 @@ func (ws *webServer) generateDemoReport(days int) reportData {
 
 // queueEntryJSON represents a queue entry for JSON output
 type queueEntryJSON struct {
+	Class           string  `json:"class"`
+	RuntimeSeconds  int64   `json:"runtime_seconds"`
 	ID              string  `json:"id"`
 	User            string  `json:"user"`
 	RequestedCount  int     `json:"requested_count"`
@@ -811,6 +813,7 @@ type queueEntryJSON struct {
 
 // queueStatusJSON represents the queue status for JSON output
 type queueStatusJSON struct {
+	Policy             string           `json:"policy"`
 	Entries            []queueEntryJSON `json:"entries"`
 	TotalWaiting       int              `json:"total_waiting"`
 	TotalGPUsRequested int              `json:"total_gpus_requested"`
@@ -847,12 +850,13 @@ func (ws *webServer) handleAPIQueue(w http.ResponseWriter, r *http.Request) {
 		now := time.Now()
 		response.TotalWaiting = status.TotalWaiting
 		response.TotalGPUsRequested = status.TotalGPUsRequested
+		response.Policy = status.Policy
 		response.TotalGPUsAllocated = status.TotalGPUsAllocated
 		response.Entries = make([]queueEntryJSON, len(status.Entries))
 
 		for i, entry := range status.Entries {
 			waitTime := now.Sub(entry.EnqueueTime.ToTime())
-			response.Entries[i] = queueEntryJSON{
+			response.Entries[i] = queueEntryJSON{Class: entry.Class, RuntimeSeconds: entry.RuntimeSeconds,
 				ID:              entry.ID,
 				User:            entry.User,
 				RequestedCount:  entry.GetRequestedGPUCount(),

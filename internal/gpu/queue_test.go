@@ -2,6 +2,7 @@ package gpu
 
 import (
 	"context"
+	"github.com/go-redis/redis/v8"
 	"testing"
 	"time"
 
@@ -546,4 +547,63 @@ func TestQueueEntry_RequestedIDs(t *testing.T) {
 
 	// Verify GetRequestedGPUCount works correctly
 	assert.Equal(t, 3, retrieved.GetRequestedGPUCount())
+}
+
+func TestShortOrder(t *testing.T) {
+	now := time.Now()
+	var entries []*types.QueueEntry
+	for i, s := range []int64{0, 601, 600, 1, 0, 60} {
+		e := &types.QueueEntry{RuntimeSeconds: s, ReservationType: "run", EnqueueTime: types.FlexibleTime{Time: now.Add(-time.Duration(30-i) * time.Minute)}}
+		if i == 5 {
+			e.ReservationType = "manual"
+		}
+		entries = append(entries, e)
+	}
+	d, _ := effectivePolicy(entries, 30*time.Minute)
+	require.Zero(t, d)
+	orig := append([]*types.QueueEntry(nil), entries...)
+	orderQueue(entries, now, 0)
+	assert.Equal(t, orig, entries)
+	orderQueue(entries, now, 30*time.Minute)
+	for i, j := range []int{0, 2, 3, 1, 4, 5} {
+		assert.Same(t, orig[j], entries[i])
+	}
+	assert.Equal(t, "aged", entries[0].Class)
+	assert.Equal(t, "normal", entries[5].Class)
+}
+
+func TestQueueAdmissionAndTrace(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Redis integration")
+	}
+	c := setupQueueTestRedis(t)
+	ctx := context.Background()
+	require.NoError(t, c.SetGPUCount(ctx, 2))
+	require.NoError(t, c.SetAvailableProvider(ctx, "fake"))
+	ae := NewAllocationEngine(c, &types.Config{MemoryThreshold: 100})
+	now := types.FlexibleTime{Time: time.Now()}
+	e := &types.QueueEntry{PolicyAware: true, ID: "normal01", User: "alice", ActualUser: "alice", ReservationType: "run", RequestedCount: 2, EnqueueTime: now, LastHeartbeat: now}
+	require.NoError(t, c.AddToQueue(ctx, e))
+	req := &QueuedAllocationRequest{AllocationRequest: &types.AllocationRequest{GPUIDs: []int{0}, User: "bob", ActualUser: "bob", ReservationType: "run", RuntimeSeconds: 600}}
+	_, err := ae.AllocateGPUsWithQueue(ctx, req)
+	require.ErrorContains(t, err, "earlier eligible")
+	r := redis.NewClient(&redis.Options{Addr: "localhost:6379", DB: 15})
+	defer r.Close()
+	require.NoError(t, r.Set(ctx, redis_client.AgingKey, "30m", time.Minute).Err())
+	result, err := ae.AllocateGPUsWithQueue(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, []int{0}, result.AllocatedGPUs)
+	st, err := c.GetGPUState(ctx, 0)
+	require.NoError(t, err)
+	require.EqualValues(t, 600, st.RuntimeSeconds)
+	_, err = ae.ReleaseSpecificGPUs(ctx, "bob", []int{0})
+	require.NoError(t, err)
+	e.EnqueueTime.Time = time.Now().Add(-31 * time.Minute)
+	require.NoError(t, c.AddToQueue(ctx, e))
+	_, err = ae.AllocateGPUsWithQueue(ctx, req)
+	require.ErrorContains(t, err, "earlier eligible")
+	events, err := c.Events(ctx)
+	require.NoError(t, err)
+	require.Len(t, events, 7)
+	assert.Contains(t, events[4], "release")
 }

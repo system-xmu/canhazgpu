@@ -167,6 +167,10 @@ func runRun(ctx context.Context, gpuCount int, gpuIDs []int, timeoutStr string, 
 
 	config := getConfig()
 
+	binary, err := exec.LookPath(command[0])
+	if err != nil {
+		return fmt.Errorf("command not found: %s", command[0])
+	}
 	// Validate timeout format early (before allocating GPUs)
 	if timeoutStr != "" {
 		if _, err := utils.ParseDuration(timeoutStr); err != nil {
@@ -209,10 +213,30 @@ func runRun(ctx context.Context, gpuCount int, gpuIDs []int, timeoutStr string, 
 		displayUser = customUser
 	}
 
+	var limit int64
+	if timeoutStr != "" {
+		d, _ := utils.ParseDuration(timeoutStr)
+		if d < 0 {
+			return fmt.Errorf("negative runtime limit")
+		}
+		if d == 0 {
+			timeoutStr = ""
+		} else {
+			limit = int64((d-1)/time.Second) + 1
+		}
+	}
+	switch {
+	case limit == 0:
+		fmt.Fprintln(os.Stderr, "CHG: no runtime limit. Set --timeout and split independent reruns into separate chg run calls.")
+	case limit <= 600:
+		fmt.Fprintln(os.Stderr, "CHG: short job eligible where enabled. Runtime timeout stops the command. Queue wait is separate.")
+	case limit > 3600:
+		fmt.Fprintln(os.Stderr, "CHG: long run. Split independent seeds/benchmarks outside chg run and resume from checkpoints.")
+	}
 	// Create allocation request
 	request := &gpu.QueuedAllocationRequest{
 		AllocationRequest: &types.AllocationRequest{
-			GPUCount:        gpuCount,
+			RuntimeSeconds: limit, GPUCount: gpuCount,
 			GPUIDs:          gpuIDs,
 			User:            displayUser,
 			ActualUser:      actualUser,
@@ -268,8 +292,18 @@ func runRun(ctx context.Context, gpuCount int, gpuIDs []int, timeoutStr string, 
 			utils.FormatDurationShort(idleTimeout))
 	}
 
-	// Close Redis client before spawning supervisor (supervisor will create its own)
-	_ = client.Close()
+	// A successful exec replaces this process and drops Go's close-on-exec sockets.
+	// On startup failure, release only this task's reservations.
+	defer func() {
+		client.Trace(ctx, redis_client.TaskEvent{ID: request.TaskID, Kind: "exec_failed", Limit: limit, User: actualUser})
+		for _, id := range allocatedGPUs {
+			state, err := client.GetGPUState(ctx, id)
+			if err == nil && state.TaskID == request.TaskID {
+				_ = client.ReleaseState(ctx, id, state, &types.GPUState{LastReleased: types.FlexibleTime{Time: time.Now()}})
+			}
+		}
+		_ = client.Close()
+	}()
 
 	// Get our own executable path for spawning supervisor
 	executable, err := os.Executable()
@@ -298,16 +332,6 @@ func runRun(ctx context.Context, gpuCount int, gpuIDs []int, timeoutStr string, 
 	// Give supervisor a moment to initialize
 	time.Sleep(50 * time.Millisecond)
 
-	// Find the binary to exec
-	binary, err := exec.LookPath(command[0])
-	if err != nil {
-		// Kill supervisor since we can't exec
-		if supervisorCmd.Process != nil {
-			_ = supervisorCmd.Process.Kill()
-		}
-		return fmt.Errorf("command not found: %s", command[0])
-	}
-
 	// Set up environment with CUDA_VISIBLE_DEVICES, replacing any existing value
 	var env []string
 	for _, e := range os.Environ() {
@@ -320,6 +344,7 @@ func runRun(ctx context.Context, gpuCount int, gpuIDs []int, timeoutStr string, 
 	// Exec the user's command - this replaces the current process
 	// The supervisor will continue running and monitor our PID
 	// When we exit, the supervisor will detect it and release GPUs
+	client.Trace(ctx, redis_client.TaskEvent{ID: request.TaskID, Kind: "exec_attempt", Limit: limit, User: actualUser, PID: os.Getpid(), GPUs: allocatedGPUs})
 	err = syscall.Exec(binary, command, env)
 
 	// If we get here, exec failed

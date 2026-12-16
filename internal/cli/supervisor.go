@@ -114,11 +114,24 @@ func runSupervisor(ctx context.Context, gpuIDs []int, user string, pid int, time
 		return fmt.Errorf("supervisor: failed to connect to Redis: %v", err)
 	}
 
+	if len(gpuIDs) == 0 || pid <= 1 {
+		return fmt.Errorf("invalid supervisor target")
+	}
+	state, err := client.GetGPUState(ctx, gpuIDs[0])
+	if err != nil {
+		return err
+	}
+	if state.User != user || (state.PID != 0 && state.PID != pid) {
+		return fmt.Errorf("reservation changed")
+	}
+	event := redis_client.TaskEvent{ID: state.TaskID, User: state.ActualUser, GPUs: gpuIDs, Limit: state.RuntimeSeconds, PID: pid}
+	trace := func(kind string) { event.Kind = kind; client.Trace(ctx, event) }
 	// Start heartbeat manager
-	heartbeat := gpu.NewHeartbeatManager(client, gpuIDs, user)
+	heartbeat := gpu.NewHeartbeatManager(client, gpuIDs, user, state.TaskID)
 	if err := heartbeat.Start(); err != nil {
 		return fmt.Errorf("supervisor: failed to start heartbeat: %v", err)
 	}
+	trace("supervisor_start")
 	released := false
 	defer func() {
 		if !released {
@@ -159,12 +172,15 @@ func runSupervisor(ctx context.Context, gpuIDs []int, user string, pid int, time
 		case sig := <-sigChan:
 			fmt.Fprintf(os.Stderr, "supervisor: received %v, terminating process %d\n", sig, pid)
 			gracefulKill(pid)
+			trace("process_exit")
 			return nil
 
 		case <-timeoutChan:
+			trace("runtime_timeout")
 			fmt.Fprintf(os.Stderr, "supervisor: timeout reached after %s, sending SIGINT to process %d\n",
 				utils.FormatDuration(timeout), pid)
 			gracefulKill(pid)
+			trace("process_exit")
 			return nil
 
 		case <-idleTicker.C:
@@ -185,6 +201,7 @@ func runSupervisor(ctx context.Context, gpuIDs []int, user string, pid int, time
 		case <-ticker.C:
 			// Check if process is still running
 			if !isProcessRunning(pid) {
+				trace("process_exit")
 				// Process has exited, we're done
 				// The deferred heartbeat.Stop() will release GPUs
 				return nil
@@ -204,13 +221,22 @@ func gracefulKill(pid int) {
 
 	gracePeriod := 30 * time.Second
 	fmt.Fprintf(os.Stderr, "supervisor: waiting %s for graceful shutdown...\n", gracePeriod)
-	time.Sleep(gracePeriod)
+	deadline := time.Now().Add(gracePeriod)
+	for time.Now().Before(deadline) {
+		if !isProcessRunning(pid) {
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
 
 	if isProcessRunning(pid) {
 		fmt.Fprintf(os.Stderr, "supervisor: grace period expired, sending SIGKILL to process %d\n", pid)
 		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
 			fmt.Fprintf(os.Stderr, "supervisor: failed to send SIGKILL: %v\n", err)
 		}
+	}
+	for isProcessRunning(pid) {
+		time.Sleep(time.Second)
 	}
 }
 

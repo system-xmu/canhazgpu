@@ -14,6 +14,7 @@ import (
 const maxFailuresBeforeReconnect = 2
 
 type HeartbeatManager struct {
+	taskID              string
 	client              *redis_client.Client
 	allocatedGPUs       []int
 	user                string
@@ -23,10 +24,14 @@ type HeartbeatManager struct {
 	consecutiveFailures int
 }
 
-func NewHeartbeatManager(client *redis_client.Client, allocatedGPUs []int, user string) *HeartbeatManager {
+func NewHeartbeatManager(client *redis_client.Client, allocatedGPUs []int, user string, taskID ...string) *HeartbeatManager {
 	ctx, cancel := context.WithCancel(context.Background())
 
-	return &HeartbeatManager{
+	var id string
+	if len(taskID) > 0 {
+		id = taskID[0]
+	}
+	return &HeartbeatManager{taskID: id,
 		client:        client,
 		allocatedGPUs: allocatedGPUs,
 		user:          user,
@@ -136,7 +141,7 @@ func (hm *HeartbeatManager) sendHeartbeat() error {
 		}
 
 		// Only update if this is still our reservation
-		if state.User == hm.user && state.Type == types.ReservationTypeRun {
+		if state.User == hm.user && state.Type == types.ReservationTypeRun && (hm.taskID == "" || hm.taskID == state.TaskID) {
 			state.LastHeartbeat = types.FlexibleTime{Time: now}
 			if err := hm.client.SetGPUState(hm.ctx, gpuID, state); err != nil {
 				return fmt.Errorf("failed to update heartbeat for GPU %d: %v", gpuID, err)
@@ -168,10 +173,10 @@ func (hm *HeartbeatManager) releaseGPUs() {
 		}
 
 		// Only release if this is still our reservation
-		if state.User == hm.user && state.Type == types.ReservationTypeRun {
+		if state.User == hm.user && state.Type == types.ReservationTypeRun && (hm.taskID == "" || hm.taskID == state.TaskID) {
 			// Record usage history
 			duration := now.Sub(state.StartTime.ToTime()).Seconds()
-			usageRecord := &types.UsageRecord{
+			usageRecord := &types.UsageRecord{TaskID: state.TaskID, RuntimeSeconds: state.RuntimeSeconds, EnqueuedMS: state.EnqueuedMS,
 				User:            state.User,
 				GPUID:           gpuID,
 				StartTime:       state.StartTime,
@@ -189,7 +194,7 @@ func (hm *HeartbeatManager) releaseGPUs() {
 			availableState := &types.GPUState{
 				LastReleased: types.FlexibleTime{Time: now},
 			}
-			if err := hm.client.SetGPUState(ctx, gpuID, availableState); err != nil {
+			if err := hm.client.ReleaseState(ctx, gpuID, state, availableState); err != nil {
 				fmt.Printf("Warning: failed to set GPU %d state to available: %v\n", gpuID, err)
 			}
 		}

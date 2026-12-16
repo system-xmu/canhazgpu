@@ -13,15 +13,16 @@ import (
 // RunningTask is one job holding GPUs right now: the GPUs of a single
 // reservation grouped under the handle 'cancel' accepts
 type RunningTask struct {
-	TaskID     string             `json:"task_id"`
-	User       string             `json:"user"`
-	ActualUser string             `json:"actual_user,omitempty"`
-	Type       string             `json:"type"`
-	GPUs       []int              `json:"gpus"`
-	PID        int                `json:"pid,omitempty"`
-	StartTime  types.FlexibleTime `json:"start_time"`
-	ExpiryTime types.FlexibleTime `json:"expiry_time,omitempty"`
-	Note       string             `json:"note,omitempty"`
+	RuntimeSeconds int64              `json:"runtime_seconds,omitempty"`
+	TaskID         string             `json:"task_id"`
+	User           string             `json:"user"`
+	ActualUser     string             `json:"actual_user,omitempty"`
+	Type           string             `json:"type"`
+	GPUs           []int              `json:"gpus"`
+	PID            int                `json:"pid,omitempty"`
+	StartTime      types.FlexibleTime `json:"start_time"`
+	ExpiryTime     types.FlexibleTime `json:"expiry_time,omitempty"`
+	Note           string             `json:"note,omitempty"`
 }
 
 // Account returns the OS account that owns the task
@@ -61,7 +62,7 @@ func (ae *AllocationEngine) GetRunningTasks(ctx context.Context) ([]*RunningTask
 			continue
 		}
 
-		task := &RunningTask{
+		task := &RunningTask{RuntimeSeconds: state.RuntimeSeconds,
 			TaskID:     state.TaskID,
 			User:       state.User,
 			ActualUser: state.ActualUser,

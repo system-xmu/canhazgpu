@@ -150,6 +150,12 @@ func (ae *AllocationEngine) AllocateGPUs(ctx context.Context, request *types.All
 		}
 	}()
 
+	// Treat a new arrival as the last member of its class, even for --nonblock.
+	if ok, err := ae.canStart(ctx, "", request); err != nil {
+		return nil, err
+	} else if !ok {
+		return nil, fmt.Errorf("waiting for earlier eligible request")
+	}
 	// Perform atomic allocation
 	allocatedGPUs, err := ae.client.AtomicReserveGPUs(ctx, request, unreservedGPUs)
 	if err != nil {
@@ -258,7 +264,7 @@ func (ae *AllocationEngine) ReleaseGPUs(ctx context.Context, user string) ([]int
 		if state.User == user && state.Type == types.ReservationTypeManual {
 			// Record usage history
 			duration := now.Sub(state.StartTime.ToTime()).Seconds()
-			usageRecord := &types.UsageRecord{
+			usageRecord := &types.UsageRecord{TaskID: state.TaskID, RuntimeSeconds: state.RuntimeSeconds, EnqueuedMS: state.EnqueuedMS,
 				User:            state.User,
 				GPUID:           gpuID,
 				StartTime:       state.StartTime,
@@ -277,7 +283,7 @@ func (ae *AllocationEngine) ReleaseGPUs(ctx context.Context, user string) ([]int
 				LastReleased: types.FlexibleTime{Time: now},
 			}
 
-			if err := ae.client.SetGPUState(ctx, gpuID, availableState); err != nil {
+			if err := ae.client.ReleaseState(ctx, gpuID, state, availableState); err != nil {
 				return nil, fmt.Errorf("failed to release GPU %d: %v", gpuID, err)
 			}
 
@@ -306,7 +312,7 @@ func (ae *AllocationEngine) ReleaseSpecificGPUs(ctx context.Context, user string
 		if state.User == user && (state.Type == types.ReservationTypeManual || state.Type == types.ReservationTypeRun) {
 			// Record usage history
 			duration := now.Sub(state.StartTime.ToTime()).Seconds()
-			usageRecord := &types.UsageRecord{
+			usageRecord := &types.UsageRecord{TaskID: state.TaskID, RuntimeSeconds: state.RuntimeSeconds, EnqueuedMS: state.EnqueuedMS,
 				User:            state.User,
 				GPUID:           gpuID,
 				StartTime:       state.StartTime,
@@ -323,7 +329,7 @@ func (ae *AllocationEngine) ReleaseSpecificGPUs(ctx context.Context, user string
 			availableState := &types.GPUState{
 				LastReleased: types.FlexibleTime{Time: now},
 			}
-			if err := ae.client.SetGPUState(ctx, gpuID, availableState); err != nil {
+			if err := ae.client.ReleaseState(ctx, gpuID, state, availableState); err != nil {
 				return nil, fmt.Errorf("failed to release GPU %d: %v", gpuID, err)
 			}
 
@@ -621,7 +627,7 @@ func (ae *AllocationEngine) cleanupReservations(ctx context.Context, usage map[i
 		availableState := &types.GPUState{
 			LastReleased: types.FlexibleTime{Time: now},
 		}
-		if err := ae.client.SetGPUState(ctx, gpuID, availableState); err != nil {
+		if err := ae.client.ReleaseState(ctx, gpuID, state, availableState); err != nil {
 			fmt.Printf("Warning: failed to set GPU %d state to available: %v\n", gpuID, err)
 			continue
 		}
@@ -684,7 +690,7 @@ func (ae *AllocationEngine) trackUnreservedActivity(ctx context.Context, gpuID i
 
 // recordUsage writes a usage history record for a reservation that is ending
 func (ae *AllocationEngine) recordUsage(ctx context.Context, gpuID int, state *types.GPUState, endTime time.Time) error {
-	return ae.client.RecordUsageHistory(ctx, &types.UsageRecord{
+	return ae.client.RecordUsageHistory(ctx, &types.UsageRecord{TaskID: state.TaskID, RuntimeSeconds: state.RuntimeSeconds, EnqueuedMS: state.EnqueuedMS,
 		User:            state.User,
 		GPUID:           gpuID,
 		StartTime:       state.StartTime,
@@ -710,25 +716,56 @@ type QueuedAllocationResult struct {
 
 // AllocateGPUsWithQueue allocates GPUs, optionally waiting in a queue if unavailable
 func (ae *AllocationEngine) AllocateGPUsWithQueue(ctx context.Context, request *QueuedAllocationRequest) (*QueuedAllocationResult, error) {
+	if err := request.Validate(); err != nil {
+		return nil, err
+	}
+	count, err := ae.client.GetGPUCount(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if request.GPUCount > count {
+		return nil, fmt.Errorf("requested %d GPUs, pool has %d", request.GPUCount, count)
+	}
+	for _, id := range request.GPUIDs {
+		if id >= count {
+			return nil, fmt.Errorf("GPU %d outside pool", id)
+		}
+	}
+	queueEntry := ae.createQueueEntry(request)
+	request.TaskID = queueEntry.ShortID()
+	event := redis_client.TaskEvent{ID: request.TaskID, User: request.ActualUser, Limit: request.RuntimeSeconds, Count: queueEntry.GetRequestedGPUCount(), Type: request.ReservationType, PID: queueEntry.PID}
+	trace := func(kind string, ids []int) {
+		event.Kind = kind
+		event.GPUs = ids
+		ae.client.Trace(context.WithoutCancel(ctx), event)
+	}
+	trace("submit", nil)
 	// First, try immediate allocation
 	allocatedGPUs, err := ae.AllocateGPUs(ctx, request.AllocationRequest)
 	if err == nil {
+		trace("grant", allocatedGPUs)
 		return &QueuedAllocationResult{AllocatedGPUs: allocatedGPUs}, nil
 	}
 
 	// If not blocking, return the error immediately
 	if !request.Blocking {
+		trace("rejected", nil)
 		return nil, err
 	}
 
 	// Create a queue entry
-	queueEntry := ae.createQueueEntry(request)
+	queueEntry.EnqueueTime = types.FlexibleTime{Time: time.Now()}
+	queueEntry.LastHeartbeat = queueEntry.EnqueueTime
+	if request.WaitTimeout != nil {
+		queueEntry.WaitTimeout = &types.FlexibleTime{Time: time.Now().Add(*request.WaitTimeout)}
+	}
 
 	// Add to queue
 	if err := ae.client.AddToQueue(ctx, queueEntry); err != nil {
 		return nil, fmt.Errorf("failed to add to queue: %v", err)
 	}
 
+	trace("enqueue", nil)
 	// Start queue heartbeat
 	queueHeartbeat := NewQueueHeartbeatManager(ae.client, queueEntry.ID)
 	if err := queueHeartbeat.Start(); err != nil {
@@ -741,11 +778,17 @@ func (ae *AllocationEngine) AllocateGPUsWithQueue(ctx context.Context, request *
 	if err != nil {
 		// Cleanup on error
 		queueHeartbeat.Stop()
-		ae.cleanupQueueEntry(ctx, queueEntry)
+		ae.cleanupQueueEntry(context.WithoutCancel(ctx), queueEntry)
+		if err.Error() == "wait timeout exceeded" {
+			trace("wait_timeout", nil)
+		} else {
+			trace("cancel", nil)
+		}
 		return nil, err
 	}
 
 	queueHeartbeat.Stop()
+	trace("grant", result.AllocatedGPUs)
 	// Only notify after actually waiting in the queue (immediate allocations
 	// return earlier above). Prefer OSC 777 / OSC 9 when the terminal looks
 	// capable; otherwise ring the terminal bell.
@@ -759,6 +802,8 @@ func (ae *AllocationEngine) createQueueEntry(request *QueuedAllocationRequest) *
 
 	entry := &types.QueueEntry{
 		ID:              uuid.New().String(),
+		PolicyAware:     true,
+		RuntimeSeconds:  request.RuntimeSeconds,
 		User:            request.User,
 		ActualUser:      request.ActualUser,
 		RequestedCount:  request.GPUCount,
@@ -788,10 +833,13 @@ func (ae *AllocationEngine) createQueueEntry(request *QueuedAllocationRequest) *
 }
 
 // isFirstSatisfiableInQueue reports whether this queue entry is the first one
-// in FIFO order whose full request can be satisfied with the GPUs that are free
+// in policy order whose full request can be satisfied with the GPUs that are free
 // right now. Entries that cannot be fully satisfied are skipped, so they never
 // hold GPUs while waiting for the rest of their request.
 func (ae *AllocationEngine) isFirstSatisfiableInQueue(ctx context.Context, queueID string) (bool, error) {
+	return ae.canStart(ctx, queueID, nil)
+}
+func (ae *AllocationEngine) canStart(ctx context.Context, queueID string, incoming *types.AllocationRequest) (bool, error) {
 	entries, err := ae.client.GetAllQueueEntries(ctx)
 	if err != nil {
 		return false, err
@@ -804,8 +852,23 @@ func (ae *AllocationEngine) isFirstSatisfiableInQueue(ctx context.Context, queue
 	unreservedGPUs := GetUnreservedGPUs(ctx, usage, ae.config.MemoryThreshold)
 	now := time.Now()
 
+	aging, err := ae.client.QueueAging(ctx)
+	if err != nil {
+		return false, err
+	}
+	aging, _ = effectivePolicy(entries, aging)
+	if incoming != nil {
+		entries = append(entries, &types.QueueEntry{ID: "", ReservationType: incoming.ReservationType, RuntimeSeconds: incoming.RuntimeSeconds, EnqueueTime: types.FlexibleTime{Time: now}})
+	}
+	orderQueue(entries, now, aging)
 	seenSelf := false
 	for _, entry := range entries {
+		if incoming != nil && entry.ID == "" {
+			return true, nil
+		}
+		if (entry.WaitTimeout != nil && !now.Before(entry.WaitTimeout.ToTime())) || (!entry.LastHeartbeat.ToTime().IsZero() && now.Sub(entry.LastHeartbeat.ToTime()) > types.QueueHeartbeatTimeout) {
+			continue
+		}
 		if entry.ID == queueID {
 			seenSelf = true
 		}
@@ -913,7 +976,7 @@ func (ae *AllocationEngine) waitForGPUs(ctx context.Context, queueEntry *types.Q
 	defer signal.Stop(sigChan)
 
 	position, _ := ae.client.GetQueuePosition(ctx, queueEntry.ID)
-	fmt.Printf("Waiting for GPUs... (queue position: %d)\n", position+1)
+	fmt.Printf("Waiting for GPUs... (FIFO rank, start order may vary: %d)\n", position+1)
 
 	for {
 		select {
@@ -943,7 +1006,7 @@ func (ae *AllocationEngine) waitForGPUs(ctx context.Context, queueEntry *types.Q
 			// satisfied right now; earlier entries that cannot start are skipped
 			isFirst, err := ae.isFirstSatisfiableInQueue(ctx, queueEntry.ID)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "Warning: failed to check queue position: %v\n", err)
+				fmt.Fprintf(os.Stderr, "Warning: failed to check FIFO rank, start order may vary: %v\n", err)
 				continue
 			}
 
@@ -952,7 +1015,7 @@ func (ae *AllocationEngine) waitForGPUs(ctx context.Context, queueEntry *types.Q
 				newPosition, _ := ae.client.GetQueuePosition(ctx, queueEntry.ID)
 				if newPosition != position {
 					position = newPosition
-					fmt.Printf("Queue position updated: %d\n", position+1)
+					fmt.Printf("FIFO rank updated: %d\n", position+1)
 				}
 				continue
 			}
@@ -993,6 +1056,9 @@ func (ae *AllocationEngine) tryAllocateForQueueEntry(ctx context.Context, queueE
 		return nil, fmt.Errorf("queue entry no longer exists")
 	}
 
+	if ok, err := ae.isFirstSatisfiableInQueue(ctx, entry.ID); err != nil || !ok {
+		return nil, err
+	}
 	// Check if already complete
 	if entry.IsComplete() {
 		return ae.finalizeAllocation(ctx, entry, request)
@@ -1036,6 +1102,21 @@ func (ae *AllocationEngine) tryAllocateForQueueEntry(ctx context.Context, queueE
 		return nil, fmt.Errorf("failed to check scheduled bookings: %v", err)
 	}
 
+	// New entries use the same all-or-none Lua allocation as immediate arrivals.
+	if len(entry.AllocatedGPUs) == 0 {
+		r := &types.AllocationRequest{GPUCount: entry.RequestedCount, GPUIDs: entry.RequestedIDs, User: entry.User, ActualUser: entry.ActualUser, ReservationType: entry.ReservationType, TaskID: entry.ShortID(), RuntimeSeconds: entry.RuntimeSeconds, EnqueuedMS: entry.EnqueueTime.UnixMilli(), ExpiryTime: expiryTime, IdleTimeout: entry.IdleTimeout, Note: entry.Note}
+		for id := range blockedGPUs {
+			r.BlockedGPUs = append(r.BlockedGPUs, id)
+		}
+		if entry.ReservationType == types.ReservationTypeRun {
+			r.PID = entry.PID
+		}
+		ids, err := ae.client.AtomicReserveGPUs(ctx, r, unreservedGPUs)
+		if err != nil {
+			return nil, err
+		}
+		return &QueuedAllocationResult{AllocatedGPUs: ids, QueueEntry: entry}, nil
+	}
 	// Find available GPUs
 	gpuCount, err := ae.client.GetGPUCount(ctx)
 	if err != nil {
@@ -1213,7 +1294,7 @@ func (ae *AllocationEngine) cleanupQueueEntry(ctx context.Context, entry *types.
 		state, stateErr := ae.client.GetGPUState(ctx, gpuID)
 		if stateErr == nil && state.User == entry.User {
 			duration := now.Sub(state.StartTime.ToTime()).Seconds()
-			usageRecord := &types.UsageRecord{
+			usageRecord := &types.UsageRecord{TaskID: state.TaskID, RuntimeSeconds: state.RuntimeSeconds, EnqueuedMS: state.EnqueuedMS,
 				User:            state.User,
 				GPUID:           gpuID,
 				StartTime:       state.StartTime,
@@ -1229,7 +1310,7 @@ func (ae *AllocationEngine) cleanupQueueEntry(ctx context.Context, entry *types.
 		availableState := &types.GPUState{
 			LastReleased: types.FlexibleTime{Time: now},
 		}
-		if err := ae.client.SetGPUState(ctx, gpuID, availableState); err != nil {
+		if err := ae.client.ReleaseState(ctx, gpuID, state, availableState); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: failed to release partial allocation for GPU %d: %v\n", gpuID, err)
 		}
 	}
@@ -1242,5 +1323,43 @@ func (ae *AllocationEngine) cleanupQueueEntry(ctx context.Context, entry *types.
 
 // GetQueueStatus returns the current queue status for display
 func (ae *AllocationEngine) GetQueueStatus(ctx context.Context) (*types.QueueStatus, error) {
-	return ae.client.GetQueueStatus(ctx)
+	status, err := ae.client.GetQueueStatus(ctx)
+	if err != nil {
+		return nil, err
+	}
+	aging, err := ae.client.QueueAging(ctx)
+	if err != nil {
+		return nil, err
+	}
+	aging, status.Policy = effectivePolicy(status.Entries, aging)
+	orderQueue(status.Entries, time.Now(), aging)
+	return status, nil
+}
+
+// Stable partition preserves arrival order across short and aged jobs.
+func orderQueue(entries []*types.QueueEntry, now time.Time, aging time.Duration) {
+	for _, e := range entries {
+		e.Class = "normal"
+		if e.ReservationType == types.ReservationTypeRun && e.RuntimeSeconds > 0 && e.RuntimeSeconds <= 600 {
+			e.Class = "short"
+		} else if aging > 0 && now.Sub(e.EnqueueTime.ToTime()) >= aging {
+			e.Class = "aged"
+		}
+	}
+	if aging > 0 {
+		sort.SliceStable(entries, func(i, j int) bool { return entries[i].Class != "normal" && entries[j].Class == "normal" })
+	}
+}
+
+// Old waiters decide locally using FIFO. Enable priority only once they leave.
+func effectivePolicy(entries []*types.QueueEntry, aging time.Duration) (time.Duration, string) {
+	if aging <= 0 {
+		return 0, "FIFO"
+	}
+	for _, e := range entries {
+		if !e.PolicyAware {
+			return 0, "FIFO (legacy waiter)"
+		}
+	}
+	return aging, "short <=10m, aging " + aging.String()
 }

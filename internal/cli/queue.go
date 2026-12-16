@@ -23,10 +23,8 @@ When GPUs are not immediately available, 'run' and 'reserve' commands
 will add entries to a queue and wait for resources to become available.
 This command shows all entries currently waiting in the queue.
 
-The queue operates on a First Come First Served (FCFS) basis. Only the
-first entry in the queue can acquire newly available GPUs. As GPUs become
-available, they are allocated to the first entry (greedy partial allocation)
-until all requested GPUs are allocated.
+Only requests that fit in full can start. Short runs (timeout up to 10m)
+and aged requests share priority when enabled. Order may change.
 
 Example usage:
   canhazgpu queue
@@ -40,6 +38,20 @@ Example usage:
 func init() {
 	queueCmd.Flags().Bool("json", false, "Output in JSON format")
 	rootCmd.AddCommand(queueCmd)
+	rootCmd.AddCommand(&cobra.Command{Use: "events", Short: "Export recorded task events as JSON Lines", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		c := redis_client.NewClient(getConfig())
+		defer c.Close()
+		rows, err := c.Events(cmd.Context())
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if _, err := fmt.Fprintln(cmd.OutOrStdout(), row); err != nil {
+				return err
+			}
+		}
+		return nil
+	}})
 }
 
 func runQueue(ctx context.Context, jsonOutput bool) error {
@@ -105,7 +117,7 @@ func printRunningTasks(tasks []*gpu.RunningTask) error {
 	}
 	fmt.Println()
 
-	fmt.Printf("%-10s %-15s %-12s %-6s %-8s %s\n", "ID", "User", "GPUs", "Type", "Running", "Note")
+	fmt.Printf("%-10s %-15s %-12s %-6s %-8s %s\n", "ID", "User", "GPUs", "Type", "Running", "Limit / Note")
 	fmt.Printf("%-10s %-15s %-12s %-6s %-8s %s\n", "--", "----", "----", "----", "-------", "----")
 
 	for _, task := range tasks {
@@ -119,13 +131,14 @@ func printRunningTasks(tasks []*gpu.RunningTask) error {
 			truncateString(formatGPUList(task.GPUs), 12),
 			task.Type,
 			utils.FormatDuration(task.Duration()),
-			truncateString(task.Note, 30))
+			formatLimit(task.RuntimeSeconds)+" / "+truncateString(task.Note, 30))
 	}
 
 	return nil
 }
 
 func printQueueTable(status *types.QueueStatus) error {
+	fmt.Println("Scheduling:", status.Policy)
 	if status.TotalWaiting == 0 {
 		fmt.Println("GPU Reservation Queue")
 		fmt.Println("=====================")
@@ -139,7 +152,7 @@ func printQueueTable(status *types.QueueStatus) error {
 
 	// Print header
 	fmt.Printf("%-4s %-10s %-15s %-15s %-12s %s\n",
-		"Pos", "ID", "User", "Requested", "Allocated", "Waiting")
+		"Rank", "ID", "User", "Requested", "Allocated", "Class / Limit / Waiting")
 	fmt.Printf("%-4s %-10s %-15s %-15s %-12s %s\n",
 		"---", "--", "----", "---------", "---------", "-------")
 
@@ -159,7 +172,7 @@ func printQueueTable(status *types.QueueStatus) error {
 			truncateString(entry.User, 15),
 			truncateString(requested, 15),
 			allocated,
-			utils.FormatDuration(waitTime))
+			fmt.Sprintf("%s / %s / %s", entry.Class, formatLimit(entry.RuntimeSeconds), utils.FormatDuration(waitTime)))
 	}
 
 	fmt.Println()
@@ -176,4 +189,11 @@ func truncateString(s string, maxLen int) string {
 		return s
 	}
 	return s[:maxLen-3] + "..."
+}
+
+func formatLimit(s int64) string {
+	if s <= 0 {
+		return "-"
+	}
+	return (time.Duration(s) * time.Second).String()
 }

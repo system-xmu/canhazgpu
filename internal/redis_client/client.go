@@ -398,7 +398,9 @@ func (c *Client) AtomicReserveGPUs(ctx context.Context, request *types.Allocatio
 			if task_id and task_id ~= "" then
 				state.task_id = task_id
 			end
-			if pid and pid > 0 then
+			if tonumber(ARGV[14]) > 0 then state.runtime_seconds = tonumber(ARGV[14]) end
+            if tonumber(ARGV[15]) > 0 then state.enqueued_ms = tonumber(ARGV[15]) end
+            if pid and pid > 0 then
 				state.pid = pid
 			end
 
@@ -449,7 +451,7 @@ func (c *Client) AtomicReserveGPUs(ctx context.Context, request *types.Allocatio
 		string(blockedJSON),
 		int64(request.IdleTimeout.Seconds()),
 		request.TaskID,
-		request.PID,
+		request.PID, request.RuntimeSeconds, request.EnqueuedMS,
 	).Result()
 
 	if err != nil {
@@ -617,7 +619,9 @@ func (c *Client) atomicReserveSpecificGPUs(ctx context.Context, request *types.A
 			if task_id and task_id ~= "" then
 				state.task_id = task_id
 			end
-			if pid and pid > 0 then
+			if tonumber(ARGV[14]) > 0 then state.runtime_seconds = tonumber(ARGV[14]) end
+            if tonumber(ARGV[15]) > 0 then state.enqueued_ms = tonumber(ARGV[15]) end
+            if pid and pid > 0 then
 				state.pid = pid
 			end
 
@@ -674,7 +678,7 @@ func (c *Client) atomicReserveSpecificGPUs(ctx context.Context, request *types.A
 		string(blockedJSON),
 		int64(request.IdleTimeout.Seconds()),
 		request.TaskID,
-		request.PID,
+		request.PID, request.RuntimeSeconds, request.EnqueuedMS,
 	).Result()
 
 	if err != nil {

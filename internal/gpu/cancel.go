@@ -7,6 +7,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/russellb/canhazgpu/internal/redis_client"
 	"github.com/russellb/canhazgpu/internal/types"
 )
 
@@ -107,6 +108,7 @@ func (ae *AllocationEngine) cancelRunningTask(ctx context.Context, task *Running
 		GPUs:   task.GPUs,
 	}
 
+	ae.client.Trace(ctx, redis_client.TaskEvent{ID: task.TaskID, User: task.Account(), Kind: "cancel_requested", GPUs: task.GPUs, Limit: task.RuntimeSeconds})
 	// Stop the job's own process first: its exit is what tells the supervisor
 	// to hand the GPUs back, and giving it a chance to clean up its children is
 	// gentler than killing them out from under it

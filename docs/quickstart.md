@@ -295,3 +295,12 @@ reserve:
 - [Scheduled bookings in detail](usage-schedule.md)
 - [Guard and enforcement](features-guard.md)
 - [Configuration](configuration.md)
+
+## Rerunning benchmarks
+
+Check the scheduling policy in `canhazgpu queue`. Where enabled, runs with
+a positive runtime limit up to 10 minutes and aged requests share priority.
+The first request that fits in full wins within each class. Check old scripts
+for embedded reservations. Put independent runs in an outer loop, preserve
+checkpoints, and keep distributed ranks together. Set an honest `--timeout`
+per run and use `--wait` separately for queue time. A timeout stops the job.

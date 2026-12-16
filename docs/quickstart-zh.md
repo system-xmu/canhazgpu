@@ -300,3 +300,18 @@ reserve:
 - [schedule 预约详解](usage-schedule.md)
 - [guard 与强制策略](features-guard.md)
 - [配置说明](configuration.md)
+
+## 短测试与重跑
+
+先看 `chg queue` 的 Scheduling。启用优先级时，运行上限大于零且不超过 10 分钟的 run 与等满老化时间的普通请求同级，按入队顺序选择能一次拿齐卡的请求。手动预约、未限时和超过 10 分钟的 run 初始为普通请求。已有任务继续运行。老化默认部署值为 30 分钟，不保证 30 分钟内启动。
+
+重跑前检查旧脚本是否已经预约。将独立的 seed、评估集和参数点放在预约外循环，保留多卡训练所需的全部进程。按实验结果校验完成标记，断点续跑时使用独立日志目录。
+
+```bash
+for seed in 1 2 3; do
+  chg run --gpus 1 --wait 30m --timeout 8m --note "smoke-$seed" -- \
+    python bench.py --seed "$seed" || break
+done
+```
+
+仅在单次测试确实能在 8 分钟内完成时使用示例上限。排队时间独立计算。运行超时触发中断，30 秒宽限后仍存活的主进程会被强制终止。训练应按可恢复边界拆分并留出保存时间。

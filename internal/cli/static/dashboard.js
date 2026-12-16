@@ -605,9 +605,9 @@ async function refreshQueue() {
             message.textContent = 'No reservations waiting.';
             return;
         }
-        message.textContent = data.total_waiting + ' waiting';
-        renderTable(target, ['User', 'Requested', 'Allocated', 'Waiting'], data.entries.map(entry => [
-            entry.user, entry.requested_ids?.join(', ') || entry.requested_count,
+        message.textContent = data.total_waiting + ' waiting · ' + (data.policy || 'FIFO');
+        renderTable(target, ['User', 'Class', 'Limit', 'Requested', 'Allocated', 'Waiting'], data.entries.map(entry => [
+            entry.user, entry.class || "normal", entry.runtime_seconds ? duration(entry.runtime_seconds) : "—", entry.requested_ids?.join(', ') || entry.requested_count,
             entry.allocated_gpus?.length || 0, duration(entry.wait_time_seconds || 0),
         ]));
     } catch (error) {
