@@ -16,6 +16,7 @@ The `--` separator is important - it tells canhazgpu where its options end and y
 - `--gpu-ids`: Specific GPU IDs to reserve (comma-separated, e.g., 1,3,5)
 - `--timeout, -t`: Maximum time to run command before killing it (optional, `0` disables)
 - `--idle-timeout`: Release the reservation if no GPU usage is detected for this long (default: 30m, `0` disables)
+- `--restart-on-reboot` saves the command for resubmission after reboot and defaults to true.
 
 !!! note "GPU Selection"
     - Use `--gpus` to let canhazgpu select GPUs using the MRU-per-user strategy (with LRU fallback)
@@ -271,3 +272,17 @@ tail -f training.log
 ```
 
 The `run` command provides a robust, automatic way to manage GPU reservations for your workloads while ensuring fair resource sharing across your team.
+
+## Reboot recovery
+
+New `chg run` submissions save their command, environment and working directory
+for automatic resubmission after a host reboot. The system installer enables the
+recovery service. Use `chg jobs` to inspect saved jobs and log paths, `chg jobs
+cancel <id>` to cancel pending recovery, and `chg jobs retry <id>` to explicitly
+resubmit a saved job. Use `--restart-on-reboot=false` to opt out.
+
+Recovered commands run in the background with closed standard input and private
+log files. Training scripts need their own checkpoint support to restore
+progress. Existing jobs submitted before this feature need a new submission to
+capture recovery information. Behavior, storage, installation and verification
+details are covered in the [reboot recovery guide](reboot-recovery.md).

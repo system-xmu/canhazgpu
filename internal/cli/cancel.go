@@ -3,6 +3,9 @@ package cli
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/user"
+	"strconv"
 
 	"github.com/russellb/canhazgpu/internal/gpu"
 	"github.com/russellb/canhazgpu/internal/redis_client"
@@ -52,10 +55,15 @@ func runCancel(ctx context.Context, refs []string, force bool) error {
 	}
 
 	engine := gpu.NewAllocationEngine(client, config)
+	engine.BeforeCancel = cancelDurableForUser
+	account, err := user.LookupId(strconv.Itoa(os.Getuid()))
+	if err != nil {
+		return err
+	}
 
 	var failed int
 	for _, ref := range refs {
-		result, err := engine.CancelTask(ctx, ref, getCurrentUser(), force)
+		result, err := engine.CancelTask(ctx, ref, account.Username, force)
 		if err != nil {
 			fmt.Printf("✗ %s: %v\n", ref, err)
 			failed++

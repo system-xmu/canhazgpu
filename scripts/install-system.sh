@@ -16,8 +16,8 @@ Usage: sudo ./scripts/install-system.sh [--upgrade] [--goproxy URL]
 Install canhazgpu as a shared single-host GPU reservation service on
 Ubuntu/Debian. Initial installation refuses to overwrite an existing
 deployment or initialized GPU pool. --upgrade replaces the binary, shell
-integration, shared policy, and guard unit while preserving Redis state and
-/etc/canhazgpu/config.yaml. Source builds use goproxy.cn by default; --goproxy
+integration, shared policy, guard unit, and recovery unit while preserving
+Redis state and /etc/canhazgpu/config.yaml. Source builds use goproxy.cn by default; --goproxy
 overrides GOPROXY only for the source build.
 EOF
 }
@@ -60,6 +60,7 @@ wrapper_path="$prefix/bin/canhazgpu"
 guard_unit=/etc/systemd/system/canhazgpu-guard.service
 redis_config_file="$config_dir/redis.conf"
 redis_unit=/etc/systemd/system/canhazgpu-redis.service
+recovery_unit=/etc/systemd/system/canhazgpu-recovery.service
 redis_data_dir=/var/lib/canhazgpu-redis
 
 for source_file in \
@@ -72,12 +73,13 @@ for source_file in \
   "$repo_dir/deploy/canhazgpu-redis.conf" \
   "$repo_dir/deploy/canhazgpu-redis.service" \
   "$repo_dir/deploy/canhazgpu-guard.service" \
+  "$repo_dir/deploy/canhazgpu-recovery.service" \
   "$repo_dir/scripts/canhazgpu-wrapper.sh"; do
   [[ -f "$source_file" ]] || die "missing required source file: $source_file"
 done
 
 if (( ! upgrade )); then
-  for target in "$binary_path" "$wrapper_path" "$prefix/bin/chg" "$config_file" "$redis_config_file" "$redis_unit" "$guard_unit"; do
+  for target in "$binary_path" "$wrapper_path" "$prefix/bin/chg" "$config_file" "$redis_config_file" "$redis_unit" "$guard_unit" "$recovery_unit"; do
     [[ ! -e "$target" && ! -L "$target" ]] || die "existing deployment found at $target; use --upgrade after reviewing it"
   done
 fi
@@ -193,6 +195,7 @@ install -D -m 0644 "$repo_dir/autocomplete_canhazgpu.sh" /etc/bash_completion.d/
 install -D -m 0644 "$repo_dir/autocomplete_canhazgpu.zsh" "$prefix/share/zsh/site-functions/_canhazgpu"
 install -D -m 0644 "$repo_dir/share/canhazgpu/AGENTS.md" "$prefix/share/canhazgpu/AGENTS.md"
 install -m 0644 "$repo_dir/deploy/canhazgpu-guard.service" "$guard_unit"
+install -m 0644 "$repo_dir/deploy/canhazgpu-recovery.service" "$recovery_unit"
 
 if (( ! upgrade )) || [[ ! -e "$config_file" ]]; then
   install -m 0644 "$repo_dir/deploy/canhazgpu.config.yaml" "$config_file"
@@ -208,6 +211,9 @@ if (( upgrade )); then
 else
   systemctl enable --now canhazgpu-guard
 fi
+
+systemctl enable canhazgpu-recovery
+systemctl restart canhazgpu-recovery
 
 "$wrapper_path" status --no-schedule
 printf 'Installed canhazgpu. The guard is warning-only by default.\n'

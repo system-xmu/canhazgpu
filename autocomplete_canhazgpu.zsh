@@ -60,6 +60,7 @@ _canhazgpu_run() {
     '(-g --gpus)'{-g,--gpus}='[number of GPUs]:GPU count:' \
     '(-G --gpu-ids)'{-G,--gpu-ids}='[comma-separated GPU IDs]:GPU IDs:' \
     '(-t --timeout)'{-t,--timeout}='[command timeout]:duration:' \
+    '--restart-on-reboot=[resubmit after a host reboot]:boolean:(true false)' \
     '--idle-timeout=[release when idle for this duration]:duration:' \
     '(-n --note)'{-n,--note}='[reservation note]:note:' \
     '(-u --user)'{-u,--user}='[custom user identifier]:user:' \
@@ -110,6 +111,17 @@ _canhazgpu_cancel() {
     '*:task ID:'
 }
 
+_canhazgpu_jobs() {
+  _arguments -S -s "${_canhazgpu_common_options[@]}" \
+    '1:action:(retry cancel)' \
+    '2:job ID:'
+}
+
+_canhazgpu_recover() {
+  _arguments -S -s "${_canhazgpu_common_options[@]}" \
+    '--once[run one recovery scan]'
+}
+
 _canhazgpu_guard() {
   _arguments -S -s "${_canhazgpu_common_options[@]}" \
     '--interval=[GPU scan interval]:duration:' \
@@ -149,7 +161,7 @@ _canhazgpu_web() {
 
 _canhazgpu_help() {
   local -a commands
-  commands=(admin reserve release run schedule status report queue cancel guard violations web)
+  commands=(admin reserve release run schedule status report queue cancel jobs recover guard violations web)
   _describe -t commands 'canhazgpu command' commands
 }
 
@@ -167,6 +179,8 @@ _canhazgpu() {
     'report:show reservation usage'
     'queue:show the allocation queue'
     'cancel:cancel queued or running tasks'
+    'jobs:show or manage saved jobs'
+    'recover:resubmit unfinished jobs from earlier boots'
     'guard:monitor unreserved GPU use'
     'violations:show reservation violations'
     'web:start the web dashboard'
@@ -184,7 +198,7 @@ _canhazgpu() {
     argument)
       for command in "${words[@]}"; do
         case $command in
-          admin|reserve|release|run|schedule|status|report|queue|cancel|guard|violations|web|help)
+          admin|reserve|release|run|schedule|status|report|queue|cancel|jobs|recover|guard|violations|web|help)
             _canhazgpu_$command
             return
             ;;

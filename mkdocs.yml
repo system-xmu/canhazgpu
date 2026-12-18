@@ -74,6 +74,7 @@ nav:
     - Unreserved Usage Detection: features-unreserved.md
     - Guard and Enforcement: features-guard.md
     - Idle Reservation Timeout: features-idle-timeout.md
+    - Reboot Recovery: reboot-recovery.md
     - MRU-per-User Allocation: features-mru-per-user.md
   - Configuration:
     - Configuration Guide: configuration.md

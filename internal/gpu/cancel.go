@@ -76,6 +76,11 @@ func (ae *AllocationEngine) cancelQueuedTask(ctx context.Context, entry *types.Q
 		return nil, fmt.Errorf("task %s belongs to %s (use --force to cancel it anyway)", entry.ShortID(), entry.User)
 	}
 
+	if ae.BeforeCancel != nil {
+		if err := ae.BeforeCancel(owner, entry.ShortID()); err != nil {
+			return nil, err
+		}
+	}
 	result := &CancelResult{
 		TaskID: entry.ShortID(),
 		User:   entry.User,
@@ -102,6 +107,11 @@ func (ae *AllocationEngine) cancelRunningTask(ctx context.Context, task *Running
 		return nil, fmt.Errorf("task %s belongs to %s (use --force to cancel it anyway)", task.TaskID, task.User)
 	}
 
+	if ae.BeforeCancel != nil {
+		if err := ae.BeforeCancel(task.Account(), task.TaskID); err != nil {
+			return nil, err
+		}
+	}
 	result := &CancelResult{
 		TaskID: task.TaskID,
 		User:   task.User,

@@ -76,7 +76,7 @@ _canhazgpu_complete() {
     # Before '--', provide completion for canhazgpu itself
     case "$prev" in
         canhazgpu|chg)
-            COMPREPLY=( $(compgen -W "admin reserve release run schedule status report queue cancel guard violations web help --help --redis-host --redis-port --redis-db" -- "$cur") )
+            COMPREPLY=( $(compgen -W "admin reserve release run schedule status report queue cancel jobs recover guard violations web help --help --redis-host --redis-port --redis-db" -- "$cur") )
             ;;
         admin)
             COMPREPLY=( $(compgen -W "--gpus --force --help" -- "$cur") )
@@ -106,7 +106,13 @@ _canhazgpu_complete() {
             COMPREPLY=( $(compgen -W "--force --help" -- "$cur") )
             ;;
         run)
-            COMPREPLY=( $(compgen -W "--gpus --gpu-ids -g -G --timeout -t --help --" -- "$cur") )
+            COMPREPLY=( $(compgen -W "--gpus --gpu-ids -g -G --timeout -t --restart-on-reboot --restart-on-reboot=false --help --" -- "$cur") )
+            ;;
+        jobs)
+            COMPREPLY=( $(compgen -W "retry cancel --help" -- "$cur") )
+            ;;
+        recover)
+            COMPREPLY=( $(compgen -W "--once --help" -- "$cur") )
             ;;
         status)
             COMPREPLY=( $(compgen -W "--json -j --help" -- "$cur") )
@@ -133,7 +139,7 @@ _canhazgpu_complete() {
             COMPREPLY=( $(compgen -W "1 3 7 14 30 60 90" -- "$cur") )
             ;;
         *)
-            COMPREPLY=( $(compgen -W "admin reserve release run schedule status report queue cancel guard violations web help --help --redis-host --redis-port --redis-db" -- "$cur") )
+            COMPREPLY=( $(compgen -W "admin reserve release run schedule status report queue cancel jobs recover guard violations web help --help --redis-host --redis-port --redis-db" -- "$cur") )
             ;;
     esac
 }

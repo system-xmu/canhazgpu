@@ -1,0 +1,22 @@
+[Unit]
+Description=canhazgpu reboot task recovery
+After=network-online.target canhazgpu-redis.service systemd-user-sessions.service ssh.service
+Wants=network-online.target canhazgpu-redis.service
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/local/lib/canhazgpu/canhazgpu --config /etc/canhazgpu/config.yaml recover
+ExecStop=/usr/local/lib/canhazgpu/canhazgpu recovery-stop
+RuntimeDirectory=canhazgpu-recovery
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+# Workers own their lifetime and execution locks. Restarting the scanner leaves
+# them running. The final system shutdown terminates the remaining processes.
+KillMode=process
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

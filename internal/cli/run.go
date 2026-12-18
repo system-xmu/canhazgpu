@@ -3,8 +3,11 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"os/user"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,6 +15,7 @@ import (
 	"time"
 
 	"github.com/russellb/canhazgpu/internal/gpu"
+	"github.com/russellb/canhazgpu/internal/jobs"
 	"github.com/russellb/canhazgpu/internal/redis_client"
 	"github.com/russellb/canhazgpu/internal/types"
 	"github.com/russellb/canhazgpu/internal/utils"
@@ -43,6 +47,10 @@ The command will:
 
 Interactive programs (like Python REPL, codex, vim, etc.) are fully supported.
 Signals like Ctrl-C go directly to your command.
+
+Commands are saved for automatic resubmission after a host reboot. Recovered
+commands run in the background and append output to private logs shown by
+'chg jobs'. Use --restart-on-reboot=false to opt out.
 
 By default, if GPUs are not available, the command will wait in a queue until
 resources become available (FCFS - First Come First Served). Use --nonblock to
@@ -106,7 +114,21 @@ and your command begins.`,
 			return err
 		}
 
-		err := runRun(cmd.Context(), gpuCount, gpuIDs, timeoutStr, idleTimeoutStr, note, customUser, nonblock, waitStr, args)
+		var err error
+		if viper.GetBool("run.restart-on-reboot") {
+			err = submittedRun(cmd.Context(), jobs.Options{
+				GPUCount:    gpuCount,
+				GPUIDs:      gpuIDs,
+				Timeout:     timeoutStr,
+				IdleTimeout: idleTimeoutStr,
+				Note:        note,
+				DisplayUser: customUser,
+				Nonblock:    nonblock,
+				Wait:        waitStr,
+			}, args)
+		} else {
+			err = runRun(cmd.Context(), gpuCount, gpuIDs, timeoutStr, idleTimeoutStr, note, customUser, nonblock, waitStr, args)
+		}
 
 		// Handle exit code errors
 		if exitErr, ok := err.(*ExitCodeError); ok {
@@ -126,6 +148,7 @@ func init() {
 		"Release the reservation if no GPU usage is detected for this long (0 to disable)")
 	runCmd.Flags().StringP("note", "n", "", "Optional note describing the reservation purpose")
 	runCmd.Flags().StringP("user", "u", "", "Custom user identifier (e.g., your name when using a shared account)")
+	runCmd.Flags().Bool("restart-on-reboot", true, "Save the command for automatic resubmission after a host reboot")
 	runCmd.Flags().Bool("nonblock", false, "Fail immediately if GPUs are unavailable instead of waiting in queue")
 	runCmd.Flags().StringP("wait", "w", "", "Maximum time to wait for GPUs (e.g., 30m, 2h). Default: wait forever.")
 
@@ -167,7 +190,15 @@ func runRun(ctx context.Context, gpuCount int, gpuIDs []int, timeoutStr string, 
 
 	config := getConfig()
 
+	if len(command) == 0 {
+		return fmt.Errorf("no command specified")
+	}
+	attempt, _ := ctx.Value(attemptKey{}).(*jobAttempt)
 	binary, err := exec.LookPath(command[0])
+	if attempt != nil {
+		binary = attempt.record.Executable
+		_, err = os.Stat(binary)
+	}
 	if err != nil {
 		return fmt.Errorf("command not found: %s", command[0])
 	}
@@ -195,7 +226,8 @@ func runRun(ctx context.Context, gpuCount int, gpuIDs []int, timeoutStr string, 
 	}
 
 	client := redis_client.NewClient(config)
-	// Note: We don't defer close here because we'll exec() and the process will be replaced
+	// Successful exec closes Go's close-on-exec sockets. Returns close here.
+	defer func() { _ = client.Close() }()
 
 	// Test Redis connection
 	if err := client.Ping(ctx); err != nil {
@@ -207,7 +239,33 @@ func runRun(ctx context.Context, gpuCount int, gpuIDs []int, timeoutStr string, 
 	engine := gpu.NewAllocationEngine(client, config)
 
 	// Get actual OS user and determine display user
-	actualUser := getCurrentUser()
+	account, err := user.LookupId(strconv.Itoa(os.Getuid()))
+	if err != nil {
+		return err
+	}
+	actualUser := account.Username
+	if attempt != nil && attempt.recovering {
+		// The previous attempt has no execution lock holder. Remove its old
+		// queue entry and reservations before re-entering normal allocation.
+		if err := client.RemoveFromQueue(ctx, attempt.record.ID); err != nil {
+			return err
+		}
+		count, err := client.GetGPUCount(ctx)
+		if err != nil {
+			return err
+		}
+		for id := 0; id < count; id++ {
+			state, err := client.GetGPUState(ctx, id)
+			if err != nil {
+				return err
+			}
+			if state.TaskID == attempt.record.ID[:types.TaskShortIDLength] && state.ActualUser == actualUser {
+				if err := client.ReleaseState(ctx, id, state, &types.GPUState{LastReleased: types.FlexibleTime{Time: time.Now()}}); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	displayUser := actualUser
 	if customUser != "" {
 		displayUser = customUser
@@ -247,6 +305,18 @@ func runRun(ctx context.Context, gpuCount int, gpuIDs []int, timeoutStr string, 
 		},
 		Blocking:    !nonblock,
 		WaitTimeout: waitTimeout,
+	}
+
+	if attempt != nil {
+		request.QueueID = attempt.record.ID
+		request.EnqueuedMS = attempt.record.Submitted.UnixMilli()
+		current, err := attempt.store.Read(attempt.record.ID)
+		if err != nil {
+			return err
+		}
+		if current.Terminal() {
+			return jobs.ErrTerminal
+		}
 	}
 
 	// Allocate GPUs (with queue support)
@@ -314,11 +384,28 @@ func runRun(ctx context.Context, gpuCount int, gpuIDs []int, timeoutStr string, 
 	// Build supervisor command arguments
 	supervisorArgs := buildSupervisorArgs(executable, config, gpuListStr, displayUser, os.Getpid(), timeoutStr, idleTimeout)
 
+	var readyRead, readyWrite *os.File
+	if attempt != nil {
+		if err := attempt.store.Change(attempt.record.ID, false, func(r *jobs.Record) { r.Status = jobs.Running }); err != nil {
+			return err
+		}
+		readyRead, readyWrite, err = os.Pipe()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = readyRead.Close() }()
+		defer func() { _ = readyWrite.Close() }()
+		supervisorArgs = append(supervisorArgs, "--recovery-job", attempt.record.ID)
+	}
+
 	// Start supervisor process (detached, will monitor us)
 	supervisorCmd := exec.Command(supervisorArgs[0], supervisorArgs[1:]...)
 	supervisorCmd.Stdout = nil       // Detach stdout
 	supervisorCmd.Stderr = os.Stderr // Keep stderr for error messages
-	supervisorCmd.Stdin = nil        // No stdin needed
+	if attempt != nil {
+		supervisorCmd.ExtraFiles = []*os.File{attempt.lock, readyWrite}
+	}
+	supervisorCmd.Stdin = nil // No stdin needed
 
 	// Detach the supervisor from our process group so it survives our exec()
 	supervisorCmd.SysProcAttr = &syscall.SysProcAttr{
@@ -329,8 +416,24 @@ func runRun(ctx context.Context, gpuCount int, gpuIDs []int, timeoutStr string, 
 		return fmt.Errorf("failed to start supervisor: %v", err)
 	}
 
-	// Give supervisor a moment to initialize
-	time.Sleep(50 * time.Millisecond)
+	if attempt != nil {
+		_ = readyWrite.Close()
+		_ = readyRead.SetReadDeadline(time.Now().Add(15 * time.Second))
+		var ready [1]byte
+		if _, err := io.ReadFull(readyRead, ready[:]); err != nil || ready[0] != 1 {
+			_ = supervisorCmd.Process.Kill()
+			_ = supervisorCmd.Wait()
+			return fmt.Errorf("supervisor failed to confirm startup: %v", err)
+		}
+		current, err := attempt.store.Read(attempt.record.ID)
+		if err != nil || current.Terminal() {
+			_ = supervisorCmd.Process.Kill()
+			_ = supervisorCmd.Wait()
+			return fmt.Errorf("job cancelled before execution")
+		}
+	} else {
+		time.Sleep(50 * time.Millisecond)
+	}
 
 	// Set up environment with CUDA_VISIBLE_DEVICES, replacing any existing value
 	var env []string
@@ -345,12 +448,16 @@ func runRun(ctx context.Context, gpuCount int, gpuIDs []int, timeoutStr string, 
 	// The supervisor will continue running and monitor our PID
 	// When we exit, the supervisor will detect it and release GPUs
 	client.Trace(ctx, redis_client.TaskEvent{ID: request.TaskID, Kind: "exec_attempt", Limit: limit, User: actualUser, PID: os.Getpid(), GPUs: allocatedGPUs})
-	err = syscall.Exec(binary, command, env)
+	binary, err = filepath.Abs(binary)
+	if err == nil {
+		err = syscall.Exec(binary, command, env)
+	}
 
 	// If we get here, exec failed
 	// Kill supervisor since we couldn't exec
 	if supervisorCmd.Process != nil {
 		_ = supervisorCmd.Process.Kill()
+		_ = supervisorCmd.Wait()
 	}
 	return fmt.Errorf("failed to exec command: %v", err)
 }
@@ -369,6 +476,8 @@ func buildSupervisorArgs(executable string, config *types.Config, gpuList string
 		"--redis-host", config.RedisHost,
 		"--redis-port", strconv.Itoa(config.RedisPort),
 		"--redis-db", strconv.Itoa(config.RedisDB),
+		"--memory-threshold", strconv.Itoa(config.MemoryThreshold),
+		"--booking-protection-window", utils.FormatDurationShort(config.BookingProtectionWindow),
 	}
 	if timeout != "" && timeout != "0" {
 		args = append(args, "--timeout", timeout)

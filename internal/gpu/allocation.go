@@ -29,8 +29,10 @@ const (
 )
 
 type AllocationEngine struct {
-	client *redis_client.Client
-	config *types.Config
+	// BeforeCancel persists cancellation before any process is signalled.
+	BeforeCancel func(account, taskID string) error
+	client       *redis_client.Client
+	config       *types.Config
 
 	usageMu     sync.Mutex
 	usageCache  map[int]*types.GPUUsage
@@ -702,6 +704,7 @@ func (ae *AllocationEngine) recordUsage(ctx context.Context, gpuID int, state *t
 
 // QueuedAllocationRequest extends AllocationRequest with queue-specific options
 type QueuedAllocationRequest struct {
+	QueueID string // Stable full ID for a persisted run
 	*types.AllocationRequest
 	Blocking    bool           // If true, wait in queue when GPUs unavailable
 	WaitTimeout *time.Duration // Max time to wait (nil = forever)
@@ -754,8 +757,7 @@ func (ae *AllocationEngine) AllocateGPUsWithQueue(ctx context.Context, request *
 	}
 
 	// Create a queue entry
-	queueEntry.EnqueueTime = types.FlexibleTime{Time: time.Now()}
-	queueEntry.LastHeartbeat = queueEntry.EnqueueTime
+	queueEntry.LastHeartbeat = types.FlexibleTime{Time: time.Now()}
 	if request.WaitTimeout != nil {
 		queueEntry.WaitTimeout = &types.FlexibleTime{Time: time.Now().Add(*request.WaitTimeout)}
 	}
@@ -820,6 +822,13 @@ func (ae *AllocationEngine) createQueueEntry(request *QueuedAllocationRequest) *
 		PID: os.Getpid(),
 	}
 
+	if request.QueueID != "" {
+		entry.ID = request.QueueID
+	}
+	if request.EnqueuedMS > 0 {
+		entry.EnqueueTime = types.FlexibleTime{Time: time.UnixMilli(request.EnqueuedMS)}
+	}
+
 	if request.ExpiryTime != nil {
 		entry.ExpiryDuration = request.ExpiryTime.Sub(now)
 	}
@@ -858,7 +867,12 @@ func (ae *AllocationEngine) canStart(ctx context.Context, queueID string, incomi
 	}
 	aging, _ = effectivePolicy(entries, aging)
 	if incoming != nil {
-		entries = append(entries, &types.QueueEntry{ID: "", ReservationType: incoming.ReservationType, RuntimeSeconds: incoming.RuntimeSeconds, EnqueueTime: types.FlexibleTime{Time: now}})
+		arrival := now
+		if incoming.EnqueuedMS > 0 {
+			arrival = time.UnixMilli(incoming.EnqueuedMS)
+		}
+		entries = append(entries, &types.QueueEntry{ID: "", ReservationType: incoming.ReservationType, RuntimeSeconds: incoming.RuntimeSeconds, EnqueueTime: types.FlexibleTime{Time: arrival}})
+		sort.SliceStable(entries, func(i, j int) bool { return entries[i].EnqueueTime.Before(entries[j].EnqueueTime.Time) })
 	}
 	orderQueue(entries, now, aging)
 	seenSelf := false

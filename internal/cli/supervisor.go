@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/russellb/canhazgpu/internal/gpu"
+	"github.com/russellb/canhazgpu/internal/jobs"
 	"github.com/russellb/canhazgpu/internal/redis_client"
 	"github.com/russellb/canhazgpu/internal/utils"
 	"github.com/spf13/cobra"
@@ -56,11 +57,34 @@ var supervisorCmd = &cobra.Command{
 			return fmt.Errorf("invalid idle timeout: %v", err)
 		}
 
-		return runSupervisor(cmd.Context(), gpuIDs, user, pid, timeout, hasTimeout, idleTimeout)
+		jobID, _ := cmd.Flags().GetString("recovery-job")
+		if jobID == "" {
+			return runSupervisor(cmd.Context(), gpuIDs, user, pid, timeout, hasTimeout, idleTimeout)
+		}
+		store, err := currentJobStore()
+		if err != nil {
+			return err
+		}
+		lock, err := inheritedJobLock(store, jobID)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = lock.Close() }()
+		record, err := store.Read(jobID)
+		if err != nil {
+			return err
+		}
+		if record.Terminal() || record.PID != pid || jobs.ProcessStart(pid) != record.ProcessStart {
+			return fmt.Errorf("recovery target changed")
+		}
+		ready := os.NewFile(4, "supervisor-ready")
+		defer func() { _ = ready.Close() }()
+		return runSupervisorTracked(cmd.Context(), gpuIDs, user, pid, timeout, hasTimeout, idleTimeout, &jobAttempt{store: store, record: record, lock: lock}, ready)
 	},
 }
 
 func init() {
+	supervisorCmd.Flags().String("recovery-job", "", "Persistent job monitored by this supervisor")
 	supervisorCmd.Flags().String("gpus", "", "Comma-separated GPU IDs to manage")
 	supervisorCmd.Flags().String("user", "", "User who owns the reservation")
 	supervisorCmd.Flags().String("pid", "", "PID of the process to monitor")
@@ -90,6 +114,10 @@ func parseGPUList(s string) ([]int, error) {
 
 // runSupervisor runs the supervisor loop that monitors a process and maintains GPU heartbeats
 func runSupervisor(ctx context.Context, gpuIDs []int, user string, pid int, timeout time.Duration, hasTimeout bool, idleTimeout time.Duration) error {
+	return runSupervisorTracked(ctx, gpuIDs, user, pid, timeout, hasTimeout, idleTimeout, nil, nil)
+}
+
+func runSupervisorTracked(ctx context.Context, gpuIDs []int, user string, pid int, timeout time.Duration, hasTimeout bool, idleTimeout time.Duration, attempt *jobAttempt, ready *os.File) error {
 	// Ignore SIGHUP so the supervisor survives SSH disconnects and terminal
 	// closures. The monitored process (e.g., vllm serve) may also ignore
 	// SIGHUP; if the supervisor died here, nobody would send heartbeats and
@@ -100,6 +128,7 @@ func runSupervisor(ctx context.Context, gpuIDs []int, user string, pid int, time
 	// supervisor is killed, it takes the process down with it.
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigChan)
 
 	config := getConfig()
 	client := redis_client.NewClient(config)
@@ -132,6 +161,21 @@ func runSupervisor(ctx context.Context, gpuIDs []int, user string, pid int, time
 		return fmt.Errorf("supervisor: failed to start heartbeat: %v", err)
 	}
 	trace("supervisor_start")
+	if ready != nil {
+		if _, err := ready.Write([]byte{1}); err != nil {
+			heartbeat.Stop()
+			return err
+		}
+		_ = ready.Close()
+	}
+	finish := func() {
+		if attempt == nil || systemStopping() {
+			return
+		}
+		if err := attempt.store.Change(attempt.record.ID, false, func(r *jobs.Record) { r.Status = jobs.Finished }); err != nil && err != jobs.ErrTerminal {
+			fmt.Fprintf(os.Stderr, "supervisor: persist completion: %v\n", err)
+		}
+	}
 	released := false
 	defer func() {
 		if !released {
@@ -170,12 +214,14 @@ func runSupervisor(ctx context.Context, gpuIDs []int, user string, pid int, time
 			return nil
 
 		case sig := <-sigChan:
+			finish()
 			fmt.Fprintf(os.Stderr, "supervisor: received %v, terminating process %d\n", sig, pid)
 			gracefulKill(pid)
 			trace("process_exit")
 			return nil
 
 		case <-timeoutChan:
+			finish()
 			trace("runtime_timeout")
 			fmt.Fprintf(os.Stderr, "supervisor: timeout reached after %s, sending SIGINT to process %d\n",
 				utils.FormatDuration(timeout), pid)
@@ -196,11 +242,15 @@ func runSupervisor(ctx context.Context, gpuIDs []int, user string, pid int, time
 				utils.FormatDurationShort(idleFor), utils.FormatDurationShort(idleTimeout))
 			heartbeat.Stop()
 			released = true
-			return nil
+			idleMonitor = nil
+			if attempt == nil {
+				return nil
+			}
 
 		case <-ticker.C:
 			// Check if process is still running
-			if !isProcessRunning(pid) {
+			if !isProcessRunning(pid) || (attempt != nil && jobs.ProcessStart(pid) != attempt.record.ProcessStart) {
+				finish()
 				trace("process_exit")
 				// Process has exited, we're done
 				// The deferred heartbeat.Stop() will release GPUs
