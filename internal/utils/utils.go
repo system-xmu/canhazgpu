@@ -7,8 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 )
 
@@ -353,6 +356,66 @@ func FormatProcessList(processes []string, maxProcesses int) string {
 // ExecuteRemoteCommand executes a command on a remote host via SSH
 // Returns stdout, stderr, and error
 func ExecuteRemoteCommand(ctx context.Context, host string, command string) (string, string, error) {
+	return executeRemoteCommand(ctx, host, command, nil)
+}
+
+// ExecuteRemoteCommandReusingConnection keeps a dashboard SSH connection open
+// briefly so the next refresh can reuse its authenticated transport.
+func ExecuteRemoteCommandReusingConnection(ctx context.Context, host string, command string) (string, string, error) {
+	controlPath, err := dashboardSSHControlPath()
+	if err != nil {
+		return ExecuteRemoteCommand(ctx, host, command)
+	}
+	return executeRemoteCommand(ctx, host, command, []string{
+		"-o", "ControlMaster=auto",
+		"-o", "ControlPersist=2m",
+		"-o", "ControlPath=" + controlPath,
+	})
+}
+
+var dashboardSSHControlDir struct {
+	once sync.Once
+	path string
+	err  error
+}
+
+func dashboardSSHControlPath() (string, error) {
+	dashboardSSHControlDir.once.Do(func() {
+		cacheDir, err := os.UserCacheDir()
+		if err != nil {
+			dashboardSSHControlDir.err = err
+			return
+		}
+		dir := filepath.Join(cacheDir, "canhazgpu", "ssh")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			dashboardSSHControlDir.err = err
+			return
+		}
+		info, err := os.Lstat(dir)
+		if err != nil {
+			dashboardSSHControlDir.err = err
+			return
+		}
+		owner, err := user.Current()
+		if err != nil {
+			dashboardSSHControlDir.err = err
+			return
+		}
+		if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+			dashboardSSHControlDir.err = fmt.Errorf("SSH control directory %s must be private", dir)
+			return
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || strconv.FormatUint(uint64(stat.Uid), 10) != owner.Uid {
+			dashboardSSHControlDir.err = fmt.Errorf("SSH control directory %s must be owned by the current user", dir)
+			return
+		}
+		dashboardSSHControlDir.path = filepath.Join(dir, "%C")
+	})
+	return dashboardSSHControlDir.path, dashboardSSHControlDir.err
+}
+
+func executeRemoteCommand(ctx context.Context, host string, command string, extraArgs []string) (string, string, error) {
 	// Build SSH command
 	// Use -o BatchMode=yes to prevent interactive prompts
 	// Use -o ConnectTimeout=10 to timeout connection attempts
@@ -360,9 +423,9 @@ func ExecuteRemoteCommand(ctx context.Context, host string, command string) (str
 		"-o", "BatchMode=yes",
 		"-o", "ConnectTimeout=10",
 		"-o", "StrictHostKeyChecking=yes",
-		host,
-		command,
 	}
+	sshArgs = append(sshArgs, extraArgs...)
+	sshArgs = append(sshArgs, host, command)
 
 	cmd := exec.CommandContext(ctx, "ssh", sshArgs...)
 

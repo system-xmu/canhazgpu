@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/NYTimes/gziphandler"
 	"github.com/russellb/canhazgpu/internal/gpu"
 	"github.com/russellb/canhazgpu/internal/redis_client"
 	"github.com/russellb/canhazgpu/internal/types"
@@ -133,7 +134,17 @@ func runWeb(cmd *cobra.Command, args []string) error {
 	// Start server
 	addr := fmt.Sprintf("%s:%d", webHost, webPort)
 	fmt.Printf("Starting web server on http://%s\n", addr)
-	return http.ListenAndServe(addr, nil)
+	gzip := gziphandler.GzipHandler(http.DefaultServeMux)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Preserve byte-range and HEAD semantics in the static file handler.
+		if r.Method == http.MethodHead || r.Header.Get("Range") != "" {
+			w.Header().Add("Vary", "Accept-Encoding")
+			http.DefaultServeMux.ServeHTTP(w, r)
+			return
+		}
+		gzip.ServeHTTP(w, r)
+	})
+	return http.ListenAndServe(addr, handler)
 }
 
 type webServer struct {

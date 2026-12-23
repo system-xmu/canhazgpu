@@ -251,7 +251,7 @@ func (h *dashboardHost) collectRemote(ctx context.Context, window dashboardWindo
 		// completed queries if the SSH connection drops during a later command.
 		fmt.Fprintf(&script, "printf '\\036%s\\n'\n(%s)\nprintf '\\036%%d\\n' \"$?\"\n", command.source, command.command)
 	}
-	stdout, stderr, err := utils.ExecuteRemoteCommand(ctx, h.name, script.String())
+	stdout, stderr, err := utils.ExecuteRemoteCommandReusingConnection(ctx, h.name, script.String())
 	if ctx.Err() != nil {
 		err = ctx.Err()
 	}

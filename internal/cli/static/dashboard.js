@@ -548,12 +548,6 @@ function render() {
     }
 }
 
-async function getJSON(path) {
-    const response = await fetch(path, { cache: 'no-store', signal: AbortSignal.timeout(20000) });
-    if (!response.ok) throw new Error((await response.text()).trim() || 'HTTP ' + response.status);
-    return response.json();
-}
-
 async function refresh() {
     if (refreshInProgress) return;
     refreshInProgress = true;
@@ -728,7 +722,19 @@ async function refreshReport() {
     if (!reportHost.value) return;
     try {
         const query = new URLSearchParams({ host: reportHost.value, days: element('report-days').value });
-        const data = await getJSON('/api/report?' + query);
+        const response = await fetch('/api/report?' + query, {
+            cache: 'no-store',
+            signal: AbortSignal.timeout(20000),
+        });
+        if (request !== reportRequest) return;
+        if (response.status === 401) {
+            const login = make('a', 'Sign in to view historical reports');
+            login.href = '/oauth2/start?rd=%2F';
+            message.replaceChildren(login);
+            return;
+        }
+        if (!response.ok) throw new Error((await response.text()).trim() || 'HTTP ' + response.status);
+        const data = await response.json();
         if (request !== reportRequest) return;
         const count = hosts.find(host => host.host === reportHost.value)?.statuses?.length || 0;
         currentReport = {data, capacity: count * 24 * Number(query.get('days'))};
@@ -764,7 +770,7 @@ document.addEventListener('visibilitychange', () => {
 });
 setInterval(() => {
     if (!document.hidden) refresh();
-}, 30000);
+}, 60000);
 setInterval(() => {
     if (!document.hidden && reports.open) refreshReport();
 }, 300000);
