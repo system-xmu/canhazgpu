@@ -728,9 +728,14 @@ async function refreshReport() {
         });
         if (request !== reportRequest) return;
         if (response.status === 401) {
-            const login = make('a', 'Sign in to view historical reports');
-            login.href = '/oauth2/start?rd=%2F';
-            message.replaceChildren(login);
+            const loginURL = document.body.dataset.loginUrl;
+            if (loginURL) {
+                const login = make('a', 'Sign in to view historical reports');
+                login.href = loginURL;
+                message.replaceChildren(login);
+            } else {
+                message.textContent = 'Authentication is required to view historical reports.';
+            }
             return;
         }
         if (!response.ok) throw new Error((await response.text()).trim() || 'HTTP ' + response.status);

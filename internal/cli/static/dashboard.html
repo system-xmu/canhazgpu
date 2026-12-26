@@ -10,7 +10,7 @@
     <link rel="stylesheet" href="/static/dashboard.css">
     <script src="/static/dashboard.js" defer></script>
 </head>
-<body>
+<body data-login-url="{{.LoginURL}}">
     <header class="site-header">
         <div class="shell masthead">
             <div class="identity"><span class="brand">CHG</span><span class="host-label">{{.Hostname}}{{if .Demo}} · Demo{{end}}</span></div>

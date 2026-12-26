@@ -736,13 +736,14 @@ bypassing the tool?".
 Start a web server providing a dashboard for real-time monitoring and reports.
 
 ```bash
-canhazgpu web [--port <port>] [--host <host>] [--demo]
+canhazgpu web [--port <port>] [--host <host>] [--demo] [--login-url <url>]
 ```
 
 **Options:**
 - `--port, -p`: Port to run the web server on (default: 8080)
 - `--host`: Host to bind the web server to (default: 0.0.0.0)
 - `--demo`: Run in demo mode with simulated data (no Redis required)
+- `--login-url` sets an optional relative or HTTP(S) sign-in URL. When a report request returns HTTP 401, the dashboard links to this URL. With the default empty value, it displays an authentication-required message.
 
 **Examples:**
 ```bash

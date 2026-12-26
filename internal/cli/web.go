@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -23,9 +24,10 @@ import (
 )
 
 var (
-	webPort int
-	webHost string
-	webDemo bool
+	webPort     int
+	webHost     string
+	webDemo     bool
+	webLoginURL string
 )
 
 //go:embed static/*
@@ -42,10 +44,21 @@ func init() {
 	webCmd.Flags().IntVarP(&webPort, "port", "p", 8080, "Port to run the web server on")
 	webCmd.Flags().StringVar(&webHost, "host", "0.0.0.0", "Host to bind the web server to")
 	webCmd.Flags().BoolVar(&webDemo, "demo", false, "Run in demo mode with simulated data")
+	webCmd.Flags().StringVar(&webLoginURL, "login-url", "", "Sign-in URL for reports that require authentication (relative or HTTP(S))")
 	rootCmd.AddCommand(webCmd)
 }
 
 func runWeb(cmd *cobra.Command, args []string) error {
+	loginURL, err := url.Parse(webLoginURL)
+	if err != nil {
+		return fmt.Errorf("invalid --login-url: %w", err)
+	}
+	switch strings.ToLower(loginURL.Scheme) {
+	case "", "http", "https":
+	default:
+		return fmt.Errorf("--login-url must be a relative or HTTP(S) URL")
+	}
+
 	ctx := cmd.Context()
 
 	var server *webServer
@@ -61,6 +74,7 @@ func runWeb(cmd *cobra.Command, args []string) error {
 			engine:         nil,
 			config:         config,
 			demo:           true,
+			loginURL:       webLoginURL,
 			localhostAvail: true, // Demo mode simulates localhost
 		}
 	} else {
@@ -107,6 +121,7 @@ func runWeb(cmd *cobra.Command, args []string) error {
 			engine:         engine,
 			config:         config,
 			demo:           false,
+			loginURL:       webLoginURL,
 			localhostAvail: localhostAvail,
 		}
 	}
@@ -152,6 +167,7 @@ type webServer struct {
 	engine         *gpu.AllocationEngine
 	config         *types.Config
 	demo           bool
+	loginURL       string
 	localhostAvail bool // Whether localhost Redis is available
 	dashboard      atomic.Pointer[dashboardSnapshot]
 }
@@ -173,9 +189,11 @@ func (ws *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 	if err := dashboardTemplate.Execute(w, struct {
 		Hostname string
 		Demo     bool
+		LoginURL string
 	}{
 		Hostname: hostname,
 		Demo:     ws.demo,
+		LoginURL: ws.loginURL,
 	}); err != nil {
 		fmt.Printf("Failed to render dashboard: %v\n", err)
 	}
