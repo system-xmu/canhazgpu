@@ -174,6 +174,7 @@ _canhazgpu_agents() {
     '--policy=[path to shared AGENTS.md policy file]:file:_files' \
     '(-j --json)'{-j,--json}'[output JSON]' \
     '--all[configure all supported CLIs]' \
+    '(-y --yes)'{-y,--yes}'[skip interactive selection prompt]' \
     '--dry-run[preview changes without writing files]'
 
   case $state in

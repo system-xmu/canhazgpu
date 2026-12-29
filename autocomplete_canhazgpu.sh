@@ -82,10 +82,10 @@ _canhazgpu_complete() {
             COMPREPLY=( $(compgen -W "check status install setup sync uninstall remove --client -c --policy --json -j --help" -- "$cur") )
             ;;
         install|setup|sync)
-            COMPREPLY=( $(compgen -W "--client -c --all --dry-run --policy --json -j --help" -- "$cur") )
+            COMPREPLY=( $(compgen -W "--client -c --all --yes -y --dry-run --policy --json -j --help" -- "$cur") )
             ;;
         uninstall|remove)
-            COMPREPLY=( $(compgen -W "--client -c --dry-run --policy --json -j --help" -- "$cur") )
+            COMPREPLY=( $(compgen -W "--client -c --yes -y --dry-run --policy --json -j --help" -- "$cur") )
             ;;
         --client|-c)
             COMPREPLY=( $(compgen -W "codex claude opencode gemini antigravity copilot" -- "$cur") )

@@ -54,7 +54,7 @@ canhazgpu cancel 45b590f7  # 排队中的直接出队；跑着的会被 SIGTERM�
 ## 3. 让 Agent 使用 canhazgpu
 
 从源码执行 `make install` 或按预编译归档的安装步骤安装后，会安装[共享 GPU规则](../share/canhazgpu/AGENTS.md)
-到 `/usr/local/share/canhazgpu/AGENTS.md`。执行下面一条命令即可自动检测并配置当前账号下已安装的多种 AI 编程 CLI（支持 Codex CLI、Claude Code、OpenCode、Gemini CLI、Antigravity 和 GitHub Copilot CLI）：
+到 `/usr/local/share/canhazgpu/AGENTS.md`。执行下面一条命令即可打开交互式多选界面（类似 `npx skills`：`↑`/`↓` 移动、`Space` 勾选、`a` 全选、`Enter` 确认、`Esc` 取消），默认预选当前账号下已检测到的 AI 编程 CLI（支持 Codex CLI、Claude Code、OpenCode、Gemini CLI、Antigravity 和 GitHub Copilot CLI）：
 
 ```bash
 chg agents install
@@ -64,10 +64,11 @@ chg agents install
 
 ```bash
 chg agents                          # 查看各 CLI 当前配置状态（是否过期/未配置）
+chg agents install -y               # 跳过交互，直接为已检测到的 CLI 写入配置
 chg agents install --dry-run        # 仅预览变更，不修改文件
-chg agents install --all            # 为所有支持的 CLI 都写入配置
-chg agents install -c codex,claude  # 只配置指定的 CLI
-chg agents uninstall                # 从各 CLI 中干净移除 canhazgpu 规则（保留个人规则）
+chg agents install --all            # 跳过交互，为所有支持的 CLI 都写入配置
+chg agents install -c codex,claude  # 跳过交互，只配置指定的 CLI
+chg agents uninstall                # 交互选择要移除的 CLI（加 -y 全部移除，保留个人规则）
 ```
 
 说明：

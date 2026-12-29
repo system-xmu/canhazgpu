@@ -141,12 +141,13 @@ canhazgpu agents [check|install|uninstall] [OPTIONS]
 
 **Subcommands:**
 - *(default)* / `check` (`status`): Show detection and configuration state for each supported CLI
-- `install` (`setup`, `sync`): Install or update the shared GPU policy for detected (or selected) CLIs
-- `uninstall` (`remove`): Remove the canhazgpu-managed policy block/import while preserving user instructions
+- `install` (`setup`, `sync`): Install or update the shared GPU policy (opens an interactive multi-select picker in a TTY with detected CLIs pre-selected)
+- `uninstall` (`remove`): Remove the canhazgpu-managed policy block/import while preserving user instructions (interactive picker in a TTY)
 
 **Options:**
-- `-c, --client <names>`: Target specific CLI(s), comma-separated or repeatable (`codex`, `claude`, `opencode`, `gemini`, `antigravity`, `copilot`)
-- `--all`: Configure all supported CLIs even if not currently detected (`install` only)
+- `-c, --client <names>`: Target specific CLI(s), comma-separated or repeatable (`codex`, `claude`, `opencode`, `gemini`, `antigravity`, `copilot`); skips prompt
+- `-y, --yes`: Skip interactive selection prompt (`install` configures detected CLIs; `uninstall` removes all configured CLIs)
+- `--all`: Configure all supported CLIs without prompting (`install` only)
 - `--dry-run`: Preview planned changes without modifying files (`install` and `uninstall`)
 - `--policy <path>`: Override the shared `AGENTS.md` policy path (auto-detected by default)
 - `-j, --json`: Output in JSON format
@@ -156,8 +157,11 @@ canhazgpu agents [check|install|uninstall] [OPTIONS]
 # Check current configuration across all supported CLIs
 canhazgpu agents
 
-# Auto-detect installed CLIs and configure them
+# Open interactive multi-select picker (↑/↓ move, Space toggle, a all, Enter confirm)
 canhazgpu agents install
+
+# Non-interactive: auto-detect installed CLIs and configure them
+canhazgpu agents install -y
 
 # Preview configuring all supported CLIs without writing files
 canhazgpu agents install --all --dry-run
@@ -165,7 +169,7 @@ canhazgpu agents install --all --dry-run
 # Configure specific CLIs
 canhazgpu agents install --client codex,claude,opencode
 
-# Remove canhazgpu policy entries cleanly
+# Interactively pick configured CLIs to uninstall (or pass -y for all)
 canhazgpu agents uninstall
 ```
 
