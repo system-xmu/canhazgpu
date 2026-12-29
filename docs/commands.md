@@ -8,6 +8,7 @@ Usage: canhazgpu [OPTIONS] COMMAND [ARGS]...
 
 Commands:
   admin       Initialize GPU pool for this machine
+  agents      Configure AI coding CLIs to use the shared GPU policy
   guard       Watch the GPUs and warn users who bypass the reservation system
   queue       Show the GPU reservation queue
   release     Release manually reserved GPUs held by the current user
@@ -129,6 +130,44 @@ canhazgpu admin --gpus 4 --force
 
 !!! warning "Destructive Operation"
     Using `--force` will clear all existing reservations. Use with caution in production.
+
+## agents
+
+Inspect and configure AI coding CLIs (Codex CLI, Claude Code, OpenCode, Gemini CLI, Antigravity, GitHub Copilot CLI) to load the shared canhazgpu GPU policy (`/usr/local/share/canhazgpu/AGENTS.md`).
+
+```bash
+canhazgpu agents [check|install|uninstall] [OPTIONS]
+```
+
+**Subcommands:**
+- *(default)* / `check` (`status`): Show detection and configuration state for each supported CLI
+- `install` (`setup`, `sync`): Install or update the shared GPU policy for detected (or selected) CLIs
+- `uninstall` (`remove`): Remove the canhazgpu-managed policy block/import while preserving user instructions
+
+**Options:**
+- `-c, --client <names>`: Target specific CLI(s), comma-separated or repeatable (`codex`, `claude`, `opencode`, `gemini`, `antigravity`, `copilot`)
+- `--all`: Configure all supported CLIs even if not currently detected (`install` only)
+- `--dry-run`: Preview planned changes without modifying files (`install` and `uninstall`)
+- `--policy <path>`: Override the shared `AGENTS.md` policy path (auto-detected by default)
+- `-j, --json`: Output in JSON format
+
+**Examples:**
+```bash
+# Check current configuration across all supported CLIs
+canhazgpu agents
+
+# Auto-detect installed CLIs and configure them
+canhazgpu agents install
+
+# Preview configuring all supported CLIs without writing files
+canhazgpu agents install --all --dry-run
+
+# Configure specific CLIs
+canhazgpu agents install --client codex,claude,opencode
+
+# Remove canhazgpu policy entries cleanly
+canhazgpu agents uninstall
+```
 
 ## status
 

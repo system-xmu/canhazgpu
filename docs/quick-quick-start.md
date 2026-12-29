@@ -54,28 +54,27 @@ canhazgpu cancel 45b590f7  # 排队中的直接出队；跑着的会被 SIGTERM�
 ## 3. 让 Agent 使用 canhazgpu
 
 从源码执行 `make install` 或按预编译归档的安装步骤安装后，会安装[共享 GPU规则](../share/canhazgpu/AGENTS.md)
-到 `/usr/local/share/canhazgpu/AGENTS.md`。将它导入 Agent 的全局
-指令文件后，Agent 会在启动 GPU 工作负载前使用 canhazgpu。
-
-### Codex
-
-复制执行下面一条命令。它会创建缺失的全局指令文件，并且重复执行不会重复添加引用；如果已有生效的 `AGENTS.override.md`，也会一并添加。
+到 `/usr/local/share/canhazgpu/AGENTS.md`。执行下面一条命令即可自动检测并配置当前账号下已安装的多种 AI 编程 CLI（支持 Codex CLI、Claude Code、OpenCode、Gemini CLI、Antigravity 和 GitHub Copilot CLI）：
 
 ```bash
-policy=/usr/local/share/canhazgpu/AGENTS.md; dir="${CODEX_HOME:-$HOME/.codex}"; if [ -r "$policy" ]; then mkdir -p "$dir" && for file in "$dir/AGENTS.md" "$dir/AGENTS.override.md"; do [ "$file" = "$dir/AGENTS.md" ] || [ -s "$file" ] || continue; touch "$file" && { grep -qxF "@$policy" "$file" || printf '\n@%s\n' "$policy" >> "$file"; }; done; else printf 'cannot read canhazgpu agent policy: %s\n' "$policy" >&2; fi
+chg agents install
 ```
 
-### Claude Code
-
-复制执行下面一条命令，将同一份策略导入 `~/.claude/CLAUDE.md`：
+常用操作：
 
 ```bash
-policy=/usr/local/share/canhazgpu/AGENTS.md; file="$HOME/.claude/CLAUDE.md"; if [ -r "$policy" ]; then mkdir -p "${file%/*}" && touch "$file" && { grep -qxF "@$policy" "$file" || printf '\n@%s\n' "$policy" >> "$file"; }; else printf 'cannot read canhazgpu agent policy: %s\n' "$policy" >&2; fi
+chg agents                          # 查看各 CLI 当前配置状态（是否过期/未配置）
+chg agents install --dry-run        # 仅预览变更，不修改文件
+chg agents install --all            # 为所有支持的 CLI 都写入配置
+chg agents install -c codex,claude  # 只配置指定的 CLI
+chg agents uninstall                # 从各 CLI 中干净移除 canhazgpu 规则（保留个人规则）
 ```
 
-如果安装时设置了自定义 `PREFIX`，把命令开头的 `policy=` 改为实际安装路径，例如
-`policy=/opt/canhazgpu/share/canhazgpu/AGENTS.md`。重启 Codex 或 Claude Code 后生效；
-Codex 可让它总结当前指令，Claude Code 可用 `/context` 确认文件已加载。
+说明：
+- Claude Code 与 Gemini CLI 使用原生 `@/usr/local/share/canhazgpu/AGENTS.md` 引用，共享策略升级后重启会话即自动生效。
+- Codex CLI、OpenCode 与 GitHub Copilot CLI 原生不展开 `@path`，`chg agents install` 会在对应全局指令文件中写入托管区块（`<!-- canhazgpu:begin ... -->` ... `<!-- canhazgpu:end -->`），不会覆盖你的个人规则，也会自动迁移旧版 Codex 的 `@/usr/local/share/canhazgpu/AGENTS.md` 行；共享策略更新后重跑 `chg agents install` 即可同步。
+- Antigravity（`agy`）会在 `~/.gemini/config/plugins/canhazgpu/` 下安装全局常驻规则插件。
+- 如果安装时使用了自定义 `PREFIX`，可用 `--policy /opt/canhazgpu/share/canhazgpu/AGENTS.md` 指定策略路径。配置完成后重启对应 CLI 即可生效。
 
 ## 4. 交互式使用（notebook、调试、多步实验）
 

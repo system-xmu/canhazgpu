@@ -76,7 +76,19 @@ _canhazgpu_complete() {
     # Before '--', provide completion for canhazgpu itself
     case "$prev" in
         canhazgpu|chg)
-            COMPREPLY=( $(compgen -W "admin reserve release run schedule status report queue cancel jobs recover guard violations web help --help --redis-host --redis-port --redis-db" -- "$cur") )
+            COMPREPLY=( $(compgen -W "admin agents reserve release run schedule status report queue cancel jobs recover guard violations web help --help --redis-host --redis-port --redis-db" -- "$cur") )
+            ;;
+        agents|agent)
+            COMPREPLY=( $(compgen -W "check status install setup sync uninstall remove --client -c --policy --json -j --help" -- "$cur") )
+            ;;
+        install|setup|sync)
+            COMPREPLY=( $(compgen -W "--client -c --all --dry-run --policy --json -j --help" -- "$cur") )
+            ;;
+        uninstall|remove)
+            COMPREPLY=( $(compgen -W "--client -c --dry-run --policy --json -j --help" -- "$cur") )
+            ;;
+        --client|-c)
+            COMPREPLY=( $(compgen -W "codex claude opencode gemini antigravity copilot" -- "$cur") )
             ;;
         admin)
             COMPREPLY=( $(compgen -W "--gpus --force --help" -- "$cur") )
@@ -139,7 +151,7 @@ _canhazgpu_complete() {
             COMPREPLY=( $(compgen -W "1 3 7 14 30 60 90" -- "$cur") )
             ;;
         *)
-            COMPREPLY=( $(compgen -W "admin reserve release run schedule status report queue cancel jobs recover guard violations web help --help --redis-host --redis-port --redis-db" -- "$cur") )
+            COMPREPLY=( $(compgen -W "admin agents reserve release run schedule status report queue cancel jobs recover guard violations web help --help --redis-host --redis-port --redis-db" -- "$cur") )
             ;;
     esac
 }

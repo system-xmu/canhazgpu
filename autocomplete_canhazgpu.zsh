@@ -159,9 +159,33 @@ _canhazgpu_web() {
     '--demo[run with simulated data]'
 }
 
+_canhazgpu_agents() {
+  local -a subcommands
+  subcommands=(
+    'check:show agent CLI policy configuration status'
+    'status:show agent CLI policy configuration status'
+    'install:install or update the shared GPU policy for agent CLIs'
+    'uninstall:remove the shared GPU policy from agent CLIs'
+  )
+
+  _arguments -S -s "${_canhazgpu_common_options[@]}" \
+    '1:subcommand:->subcommand' \
+    '(-c --client)'{-c,--client}='[target specific CLI(s)]:client:(codex claude opencode gemini antigravity copilot)' \
+    '--policy=[path to shared AGENTS.md policy file]:file:_files' \
+    '(-j --json)'{-j,--json}'[output JSON]' \
+    '--all[configure all supported CLIs]' \
+    '--dry-run[preview changes without writing files]'
+
+  case $state in
+    subcommand)
+      _describe -t subcommands 'agents subcommand' subcommands
+      ;;
+  esac
+}
+
 _canhazgpu_help() {
   local -a commands
-  commands=(admin reserve release run schedule status report queue cancel jobs recover guard violations web)
+  commands=(admin agents reserve release run schedule status report queue cancel jobs recover guard violations web)
   _describe -t commands 'canhazgpu command' commands
 }
 
@@ -171,6 +195,7 @@ _canhazgpu() {
 
   commands=(
     'admin:initialize the GPU pool'
+    'agents:configure AI coding CLIs to use the shared GPU policy'
     'reserve:reserve GPUs manually'
     'release:release manual reservations'
     'run:reserve GPUs and run a command'
@@ -198,7 +223,7 @@ _canhazgpu() {
     argument)
       for command in "${words[@]}"; do
         case $command in
-          admin|reserve|release|run|schedule|status|report|queue|cancel|jobs|recover|guard|violations|web|help)
+          admin|agents|reserve|release|run|schedule|status|report|queue|cancel|jobs|recover|guard|violations|web|help)
             _canhazgpu_$command
             return
             ;;
